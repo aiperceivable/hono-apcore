@@ -1,4 +1,4 @@
-import { MCPServerFactory, ExecutionRouter, TransportManager } from 'apcore-mcp';
+import { MCPServerFactory, ExecutionRouter, TransportManager } from 'apcore-kit/mcp';
 import { ap } from './demo-display.mjs';
 
 // Exercise the lower-level transport alongside the high-level serve() regression.

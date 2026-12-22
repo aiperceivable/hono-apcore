@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AlwaysDenyHandler, ExecutionPolicy, Executor, PolicyRule, Registry } from 'apcore-js';
+import { ExecutionPolicy, Executor, InMemoryApprovalHandler, PolicyRule, Registry } from 'apcore-kit/core';
 import { createApcore } from '../../src/core/apcore.node.js';
 import { ApcoreExecutor } from '../../src/core/executor.js';
 import { ApcoreRegistry } from '../../src/core/registry.js';
@@ -19,21 +19,21 @@ async function buildExecutor(): Promise<ApcoreExecutor> {
     handler: (inputs) => ({ value: inputs.value }),
   });
 
-  return new ApcoreExecutor(new Executor({ registry }));
+  return new ApcoreExecutor(new Executor({ registry, localZeroConfig: true, auditDisabled: true }));
 }
 
 describe('ApcoreExecutor', () => {
-  it('uses the live policy for named traces after the startup policy is cleared or replaced', async () => {
+  it('uses the live policy after the startup policy is cleared or replaced', async () => {
     const policy = new ExecutionPolicy([new PolicyRule('demo.run', { requiresApproval: true })], { strict: true });
-    const ap = createApcore({ executorOptions: { policy, approvalHandler: new AlwaysDenyHandler() },
+    const ap = createApcore({ executorOptions: { policy, approvalHandler: new InMemoryApprovalHandler('rejected') },
       tools: [{ id: 'demo.run', description: 'Run', handler: () => ({ done: true }) }],
     });
     await ap.init();
     ap.executor.raw.setPolicy(null);
-    const [output] = await ap.executor.callWithTrace('demo.run', {}, null, { strategy: 'standard' });
+    const [output] = await ap.executor.callWithTrace('demo.run', {}, null);
     expect(output).toEqual({ done: true });
     ap.executor.raw.setPolicy(policy);
-    await expect(ap.executor.callWithTrace('demo.run', {}, null, { strategy: 'standard' }))
+    await expect(ap.executor.callWithTrace('demo.run', {}, null))
       .rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
   });
   it('exposes the underlying executor', async () => {
@@ -46,15 +46,16 @@ describe('ApcoreExecutor', () => {
     await expect(executor.call('demo.echo', { value: 'hi' })).resolves.toEqual({ value: 'hi' });
   });
 
-  it('traces calls and runs step middleware through the SDK pipeline', async () => {
+  it('traces calls and notifies Step 11 outcome observers through the SDK pipeline', async () => {
     const executor = await buildExecutor();
-    const steps: string[] = [];
-    expect(executor.addStepMiddleware({ beforeStep: (name) => { steps.push(name); } }))
+    const observed: unknown[] = [];
+    expect(executor.addOutcomeObserver({ observe: (outcome) => { observed.push(outcome); } }))
       .toBe(executor);
     const [output, trace] = await executor.callWithTrace('demo.echo', { value: 'hi' });
     expect(output).toEqual({ value: 'hi' });
     expect(trace.steps.length).toBeGreaterThan(0);
-    expect(steps).toContain('execute');
+    expect(trace.steps.map((step) => step.name)).toContain('execute');
+    expect(observed).toHaveLength(1);
     await expect(executor.callWithTrace('demo.echo', null)).rejects.toThrow();
   });
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Context as ApcoreContext, DEFAULT_ANNOTATIONS } from 'apcore-js';
-import { cloneModule, createScannedModule, DisplayResolver } from 'apcore-toolkit';
+import { Context as ApcoreContext, DEFAULT_ANNOTATIONS } from 'apcore-kit/core';
+import { cloneModule, createScannedModule, DisplayResolver } from 'apcore-kit/toolkit';
 import {
   EMPTY_OBJECT_SCHEMA,
   normalizeResult,

@@ -1,5 +1,5 @@
 import type { Context as HonoContext, MiddlewareHandler } from 'hono';
-import type { Context as ApcoreContext } from 'apcore-js';
+import type { Context as ApcoreContext } from 'apcore-kit/core';
 import { APCORE_CONTEXT_VAR, APCORE_VAR } from '../constants.js';
 import { HonoContextFactory } from '../context/hono-context.factory.js';
 import type { HonoApcore } from './apcore.js';

@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
-import { setAuditLogger } from 'apcore-cli';
-import { ACL, AfterMiddleware, AlwaysDenyHandler, DEFAULT_ANNOTATIONS, STREAMING_MARKER } from 'apcore-js';
-import type { createCli } from 'apcore-cli';
+import { setAuditLogger } from 'apcore-kit/cli';
+import { ACL } from 'apcore-kit/config';
+import {
+  DEFAULT_ANNOTATIONS,
+  InMemoryApprovalHandler,
+  STREAMING_MARKER,
+} from 'apcore-kit/core';
+import type { createCli } from 'apcore-kit/cli/embedded';
 import { createApcore } from '../../src/core/apcore.node.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
@@ -61,7 +66,7 @@ describe('real CLI SDK', () => {
     await expect(program.parseAsync(['demo', 'guarded', ...flags], { from: 'user' }))
       .rejects.toThrow('exit:');
     expect(handler).not.toHaveBeenCalled();
-    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('Non-interactive');
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toMatch(/requires approval/i);
   });
 
   it('honors --yes for the CLI approval fallback without authorizing later application calls', async () => {
@@ -108,20 +113,24 @@ describe('real CLI SDK', () => {
     expect(JSON.parse(write.mock.calls.map(([chunk]) => String(chunk)).join('')))
       .toEqual({ identity: 'alice' });
   });
-  it.each([{ flags: [] }, { flags: ['--trace'] }, { flags: ['--trace', '--strategy', 'standard'] }])('executes registered Hono tools with host middleware: $flags', async ({ flags }) => {
+  it.each([{ flags: [] }, { flags: ['--trace'] }, { flags: ['--trace', '--strategy', 'standard'] }])('executes registered Hono tools with host typed extensions: $flags', async ({ flags }) => {
     const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    const after = vi.fn((_id, _inputs, output) => ({ ...output, host: true }));
+    const normalize = vi.fn((_id: string, inputs: Record<string, unknown>) => ({ ...inputs, host: true }));
     const ap = createApcore({
       cli: { progName: 'demo' },
-      middleware: [new AfterMiddleware(after)],
-      tools: [{ id: 'demo.ping', description: 'Ping', handler: () => ({ pong: true }) }],
+      executorOptions: { normalizers: [normalize] },
+      tools: [{
+        id: 'demo.ping',
+        description: 'Ping',
+        handler: (inputs) => ({ pong: true, host: inputs.host }),
+      }],
     });
     await ap.init();
     const program = await ap.cli!.createProgram() as ReturnType<typeof createCli>;
     setAuditLogger(null);
     program.exitOverride();
     await program.parseAsync(['demo', 'ping', ...flags], { from: 'user' });
-    expect(after).toHaveBeenCalled();
+    expect(normalize).toHaveBeenCalled();
     const output = write.mock.calls.map(([chunk]) => String(chunk)).join('');
     expect(JSON.parse(output)).toMatchObject({ pong: true, host: true });
     if (flags.length) expect(JSON.parse(output)._trace.success).toBe(true);
@@ -129,7 +138,7 @@ describe('real CLI SDK', () => {
   });
 
   it('keeps the host approval handler when constructing a CLI', async () => {
-    const approval = new AlwaysDenyHandler();
+    const approval = new InMemoryApprovalHandler('rejected');
     const request = vi.spyOn(approval, 'requestApproval');
     const ap = createApcore({
       cli: {}, executorOptions: { approvalHandler: approval },

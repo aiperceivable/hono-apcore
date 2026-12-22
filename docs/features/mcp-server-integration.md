@@ -4,11 +4,18 @@
 tools two ways: **embedded** into the Hono app, or **standalone** on its own
 port or over stdio.
 
-`apcore-mcp` is an optional peer dependency loaded lazily by the Node entry.
-Browser, worker, and edge bundlers resolve `hono-apcore` to the core-only
-`hono-apcore/edge` entry, which does not reference `apcore-mcp` — or
-`node:http` — at all. Node consumers that do not configure the MCP surface
-never load it either.
+`apcore-kit/mcp` (plus its Option B optional peers) is loaded lazily by the
+Node entry. Browser, worker, and edge bundlers resolve `hono-apcore` to the
+core-only `hono-apcore/edge` entry, which does not reference
+`apcore-kit/mcp` — or `node:http` — at all. Node consumers that do not
+configure the MCP surface never load it either.
+
+Network MCP transports (Streamable HTTP, SSE, and embedded HTTP via
+`mountMcp()`) run under **fail-closed governance**. Configure a transport
+`authenticator`, a non-permissive `acl`/`authorizer`, and a real `auditSink`
+on `createApcore()`. The service compiles a live Core `BoundEntry` from that
+governance; without it, startup is rejected. `stdio` stays a local
+single-principal transport on the app's governed executor.
 
 ## Embedded — one process, one port
 
@@ -40,13 +47,15 @@ serve({ fetch: app.fetch, port: 3000 });
 | `/health`, `/metrics`, `/usage` | Built-in endpoints, unless `builtinRoutes: false` |
 
 It returns the embedded `McpApp`; call `close()` on shutdown (or `ap.close()`,
-which does it for you).
+which does it for you). Embedded serving requires the governance and
+`authenticator` described above; requests can then be authenticated by the
+MCP transport.
 
 ### How the bridge works
 
 MCP's Streamable HTTP transport speaks SSE and needs direct control of the
 response stream, which Hono's `Response`-returning model does not give it.
-`apcore-mcp` hands back a Node `(req, res)` handler instead.
+`apcore-kit/mcp` hands back a Node `(req, res)` handler instead.
 
 On the Node runtime, `@hono/node-server` exposes the raw objects as
 `HttpBindings` on `c.env`, so the mounted handler writes to the Node
@@ -96,7 +105,7 @@ in an unrelated process would hijack stdio.
 
 ## Options
 
-Everything is forwarded to `apcore-mcp`.
+Options are forwarded to `apcore-kit/mcp`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -114,28 +123,27 @@ Everything is forwarded to `apcore-mcp`.
 | `requireAuth` | `boolean` | Reject unauthenticated requests (default true when an authenticator is set) |
 | `exemptPaths` | `string[]` | Default `["/health", "/metrics"]` |
 | `metricsCollector` | `MetricsExporter \| true` | Enables `/metrics` |
-| `observability` | flag | Metrics **and** usage middleware, plus `/usage` |
+| `observability` | flag | Metrics **and** usage observers, plus `/usage` |
 | `outputFormat` | `'json' \| 'csv' \| 'jsonl'` | Built-in result serialisation |
 | `outputFormatter` | function | Custom result-to-text formatting |
 | `redactOutput` | `boolean` | Redact sensitive fields (default true) |
 | `trace` | `boolean` | Attach the pipeline trace to responses |
-| `strategy` | `string` | Execution strategy name |
 | `approvalHandler` / `approvalStore` / `approvalNotify` | | The approval gate |
-| `mcpMiddleware` / `mcpAcl` | | Extra apcore middleware / ACL for the MCP executor (forwarded as `middleware` / `acl`) |
 | `dynamic` | `boolean` | Announce tool-list changes as modules are registered |
 | `async` | boolean or options | Enable/configure the SDK Async Task Bridge (`enabled`, `maxConcurrent`, `maxTasks`) |
 | `onStartup` / `onShutdown` | callbacks | Standalone lifecycle hooks |
 
-MCP 0.23 uses runtime input schemas independently of OpenAI strict conversion,
-so optional fields and explicit nulls retain their declared meaning. Modern
-clients receive output schemas and structured content derived from redacted
-JSON output; Streamable HTTP requests must send the negotiated
-`mcp-protocol-version` header. See the [SDK upgrade notes](../sdk-upgrade.md).
+The MCP bridge keeps runtime input schemas independent of OpenAI strict
+conversion, so optional fields and explicit nulls retain their declared
+meaning. Modern clients receive output schemas and structured content derived
+from redacted JSON output; Streamable HTTP requests must send the negotiated
+`mcp-protocol-version` header. The retired `mcpAcl`, `mcpMiddleware`, and
+`strategy` options are rejected. See the [SDK upgrade notes](../sdk-upgrade.md).
 
 ## JWT authentication
 
 ```ts
-import { JWTAuthenticator, getCurrentIdentity } from 'apcore-mcp';
+import { JWTAuthenticator, getCurrentIdentity } from 'apcore-kit/mcp';
 
 createApcore({
   mcp: {
@@ -165,8 +173,11 @@ rules accordingly; see [Context and ACL](./context-and-acl.md).
 const tools = await ap.toOpenaiTools({ tags: ['todo'] });
 ```
 
-OpenAI function names cannot contain dots, so `apcore-mcp` normalises the module
-ID separator: `todo.list` becomes `todo-list`.
+OpenAI function names cannot contain dots, so `apcore-kit/mcp/openai`
+normalises the module ID separator: `todo.list` becomes `todo-list`. Strict
+export validates schemas through the shared `openai_strict` validator and
+throws `BINDING_STRICT_SCHEMA_INCOMPATIBLE` for unsupported features; pass
+`{ strict: false }` for permissive conversion.
 
 ## Service API
 

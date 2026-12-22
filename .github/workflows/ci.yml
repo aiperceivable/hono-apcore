@@ -16,7 +16,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '26'
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -40,6 +40,9 @@ jobs:
 
       - name: Check edge bundle
         run: pnpm check:edge
+
+      - name: Typecheck
+        run: pnpm typecheck
 
       - name: Run tests
         run: pnpm test

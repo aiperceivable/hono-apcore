@@ -1,13 +1,13 @@
-import { ExecutionCancelledError, ModuleExecuteError, TraceContext, matchPattern } from 'apcore-js';
-import type { Context as ApcoreContext } from 'apcore-js';
+import { ExecutionCancelledError, ModuleExecuteError, TraceContext, matchPattern } from 'apcore-kit/core';
+import type { Context as ApcoreContext } from 'apcore-kit/core';
 import {
   BaseScanner,
   createScannedModule,
   extractPathParamNames,
   generateSuggestedAlias,
   substitutePathParams,
-} from 'apcore-toolkit/browser';
-import type { ScannedModule } from 'apcore-toolkit/browser';
+} from 'apcore-kit/toolkit/browser';
+import type { ScannedModule } from 'apcore-kit/toolkit/browser';
 import { defaultSchemaExtractor } from '../schema/schema-extractor.js';
 import { applyModulePrefix } from '../utils/id-generator.js';
 import { normalizeResult, toModuleAnnotations } from '../utils/module-factory.js';

@@ -1,17 +1,100 @@
-import { CallbackApprovalHandler, Context as ApcoreContext, createApprovalResult, Executor } from 'apcore-js';
-import type { ApprovalResult, Context } from 'apcore-js';
-import { annotationsToDict } from 'apcore-toolkit/browser';
-import type { CreateCliOptions } from 'apcore-cli';
+import { createApprovalResult, Executor } from 'apcore-kit/core';
+import type {
+  ApprovalBinding,
+  ApprovalConsumeResult,
+  ApprovalHandler,
+  ApprovalRequest,
+  ApprovalResult,
+  ApprovalVerification,
+} from 'apcore-kit/core';
 import { ApcoreExecutor } from '../core/executor.js';
 import type { ApcoreRegistry } from '../core/registry.js';
 import type { ApcoreCliOptions } from '../types.js';
 
+interface CliApprovalState {
+  autoApprove: boolean;
+  timeout?: number;
+}
+
+interface HookableProgram {
+  hook?: (event: string, handler: (...args: unknown[]) => unknown) => unknown;
+}
+
+function commandOptions(value: unknown): Record<string, unknown> {
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { opts?: unknown }).opts === 'function'
+  ) {
+    return (value as { opts: () => Record<string, unknown> }).opts();
+  }
+  return {};
+}
+
+/** CLI approval state is shared per underlying governed Executor. */
+const approvalStates = new WeakMap<object, CliApprovalState>();
+
+function approvalStateFor(executor: object): CliApprovalState {
+  let state = approvalStates.get(executor);
+  if (!state) {
+    state = { autoApprove: false };
+    approvalStates.set(executor, state);
+  }
+  return state;
+}
+
 /**
- * Exposes `apcore-cli` for a Hono app: build a Commander program whose
- * commands are the app's registered apcore modules.
+ * Three-method governed `ApprovalHandler` for embedded CLI invocations.
  *
- * `apcore-cli` is an **optional** peer dependency, loaded lazily — importing
- * `hono-apcore` never pulls in a CLI stack you are not using.
+ * The CLI's `--yes` and `--approval-timeout` flags are captured from the
+ * Commander action options in the preAction hook and applied through the
+ * CLI's terminal approval flow. Resumable approvals are not supported here.
+ */
+class CliApprovalHandlerBridge implements ApprovalHandler {
+  constructor(private readonly state: CliApprovalState) {}
+
+  async requestApproval(request: ApprovalRequest): Promise<ApprovalResult> {
+    const cli = await import('apcore-kit/cli');
+    try {
+      await cli.checkApproval(
+        { moduleId: request.moduleId, annotations: request.annotations } as never,
+        this.state.autoApprove,
+        this.state.timeout,
+        true,
+      );
+      return createApprovalResult({ status: 'approved', approvedBy: 'cli' });
+    } catch (error) {
+      const status = error instanceof cli.ApprovalTimeoutError ? 'timeout' : 'rejected';
+      const reason =
+        error instanceof Error ? error.message : 'CLI approval prompt failed';
+      return createApprovalResult({ status, reason });
+    }
+  }
+
+  async verifyApproval(
+    _credential: string,
+    _binding: ApprovalBinding,
+    _nowMs: number,
+  ): Promise<ApprovalVerification> {
+    return { valid: false, status: 'rejected', reason: 'CLI does not support resumable approvals' };
+  }
+
+  async consumeApproval(
+    _credential: string,
+    _binding: ApprovalBinding,
+    _nowMs: number,
+  ): Promise<ApprovalConsumeResult> {
+    return { consumed: false, status: 'rejected', reason: 'CLI does not support resumable approvals' };
+  }
+}
+
+/**
+ * Exposes the apcore CLI surface for a Hono app: build a Commander program
+ * whose commands are the app's registered apcore modules.
+ *
+ * `apcore-kit/cli/embedded` is loaded lazily so importing `hono-apcore` never
+ * pulls in the CLI stack unless this service is used. The program projects
+ * the supplied in-memory `Registry` and governed `Executor` directly.
  *
  * @example
  * ```ts
@@ -23,11 +106,7 @@ import type { ApcoreCliOptions } from '../types.js';
  */
 export class ApcoreCliService {
   private configured = false;
-  private readonly callOptions = new WeakMap<object, {
-    autoApprove: boolean;
-    timeout?: number;
-    moduleId: string;
-  }>();
+  private fallbackExecutor?: ApcoreExecutor;
 
   constructor(
     private readonly registry: ApcoreRegistry,
@@ -44,110 +123,43 @@ export class ApcoreCliService {
    * Build a Commander program exposing the registered modules.
    *
    * Built-in apcore options (`--input`, `--yes`, `--large-input`, `--format`)
-   * are hidden by default; `--help --verbose` at runtime — or `verboseHelp`
-   * in the options — reveals them.
+   * are hidden by default; `--verbose-help` / `verboseHelp` reveals them.
    *
-   * @param extensionsDir - Overrides the configured extensions directory.
+   * @param _extensionsDir - Accepted for backwards compatibility; the
+   *   embedded CLI dispatches against the supplied registry.
    */
-  async createProgram(extensionsDir?: string): Promise<unknown> {
-    const cli = await import('apcore-cli');
+  async createProgram(_extensionsDir?: string): Promise<unknown> {
+    const { createCli } = await import('apcore-kit/cli/embedded');
     await this.applyModuleOptions();
 
-    const executor = this.executor ?? new ApcoreExecutor(new Executor({ registry: this.registry.raw }));
+    const executor = this.resolveExecutor();
     const raw = executor.raw;
-    let approvalOptions = { autoApprove: false, timeout: undefined as number | undefined };
-    // Child Contexts share data, so approval options follow nested SDK calls
-    // without adding integration keys to the public context or global state.
-    const callOptions = this.callOptions;
-    const cliContext = (context?: Context | null): Context =>
-      context ?? (cli.buildCliContext() as Context | null) ?? ApcoreContext.create();
-    const runWithContext = async <T>(id: string, context: Context | null | undefined, run: (ctx: Context) => Promise<T>): Promise<T> => {
-      const ctx = cliContext(context);
-      callOptions.set(ctx.data, { ...approvalOptions, moduleId: id });
-      try {
-        return await run(ctx);
-      } finally {
-        callOptions.delete(ctx.data);
-      }
-    };
-    const fallback = new CallbackApprovalHandler(async (request) => {
-      const options = callOptions.get(request.context.data);
-      // CLI's own annotation precheck has already completed for the root
-      // command. Nested calls and ACL/policy-only requirements still ask here.
-      if (
-        options?.moduleId === request.moduleId &&
-        this.registry.getDefinition(request.moduleId)?.annotations?.requiresApproval
-      ) {
-        return createApprovalResult({ status: 'approved', approvedBy: 'cli_precheck' });
-      }
-      const terminal = new cli.CliApprovalHandler(options?.autoApprove, options?.timeout);
-      const result = await terminal.requestApproval({
-        module_id: request.moduleId,
-        requires_approval: true,
-        annotations: annotationsToDict(request.annotations),
-      });
-      return createApprovalResult({
-        status: result.status as ApprovalResult['status'],
-        approvedBy: result.approved_by as string | undefined,
-        reason: result.reason as string | undefined,
-      });
-    });
-    // CLI 0.12 reads wire-format annotation keys. Keep that projection at
-    // the surface boundary; the shared Registry retains SDK annotations.
-    const registry: NonNullable<CreateCliOptions['registry']> = {
-      list: () => this.registry.list(),
-      getDefinition: (id) => {
-        const definition = this.registry.getDefinition(id);
-        return definition ? {
-          ...definition,
-          annotations: annotationsToDict(definition.annotations) ?? undefined,
-        } : null;
-      },
-    };
-    // Adapt the CLI's two-argument stream and third-position trace options.
-    // Only supply its approval fallback when the host has no handler.
-    const cliExecutor = {
-      registry,
-      call: (id: string, input: Record<string, unknown>, context?: Context | null) =>
-        runWithContext(id, context, (ctx) => raw.call(id, input, ctx)),
-      validate: raw.validate.bind(raw),
-      stream: async function* (id: string, input: Record<string, unknown>) {
-        const ctx = cliContext();
-        callOptions.set(ctx.data, { ...approvalOptions, moduleId: id });
-        try {
-          yield* raw.stream(id, input, ctx);
-        } finally {
-          callOptions.delete(ctx.data);
-        }
-      },
-      callWithTrace: (id: string, input: Record<string, unknown>, options?: { strategy?: string }) =>
-        runWithContext(id, undefined, (ctx) => executor.callWithTrace(id, input, ctx, options)),
-      describePipeline: raw.describePipeline.bind(raw),
-      listStrategies: raw.listStrategies.bind(raw),
-      currentStrategy: raw.currentStrategy,
-      governanceState: raw.governanceState.bind(raw),
-      setAcl: raw.setAcl.bind(raw),
-      setApprovalHandler: () => {
-        if (!raw.governanceState().approvalHandlerConfigured) raw.setApprovalHandler(fallback);
-      },
-    };
-    const bridge = cliExecutor as unknown as NonNullable<CreateCliOptions['executor']>;
-    const program = cli.createCli({
-      extensionsDir: extensionsDir ?? this.options.extensionsDir,
+    const state = approvalStateFor(raw);
+    const governanceState = raw.governanceState();
+    if (!governanceState.approvalHandlerConfigured) {
+      raw.bindApprovalHandler(new CliApprovalHandlerBridge(state));
+    }
+
+    const program = createCli({
+      registry: this.registry.raw as never,
+      executor: raw as never,
       progName: this.options.progName,
       allOptions: this.options.verboseHelp ?? false,
-      registry,
-      executor: bridge,
+    }) as unknown as HookableProgram;
+
+    program.hook?.('preAction', (_parent, command) => {
+      const options = commandOptions(command);
+      state.autoApprove = options['yes'] === true;
+      state.timeout =
+        typeof options['approvalTimeout'] === 'number'
+          ? (options['approvalTimeout'] as number)
+          : undefined;
     });
-    program.hook('preAction', (_parent, command) => {
-      const options = command.opts();
-      approvalOptions = { autoApprove: options.yes === true, timeout: options.approvalTimeout };
+    program.hook?.('postAction', () => {
+      state.autoApprove = false;
+      state.timeout = undefined;
     });
-    const modules = new cli.GroupedModuleGroup(registry, bridge);
-    for (const name of modules.listCommands()) {
-      const command = modules.getCommand(name);
-      if (command) program.addCommand(command);
-    }
+
     return program;
   }
 
@@ -162,7 +174,7 @@ export class ApcoreCliService {
     description?: string,
     docsUrl?: string,
   ): Promise<void> {
-    const cli = await import('apcore-cli');
+    const cli = await import('apcore-kit/cli');
     (
       cli.configureManHelp as (
         program: unknown,
@@ -176,14 +188,28 @@ export class ApcoreCliService {
 
   /** Update the docs URL used by man pages and per-command help output. */
   async setDocsUrl(url: string | null): Promise<void> {
-    const cli = await import('apcore-cli');
+    const cli = await import('apcore-kit/cli');
     (cli.setDocsUrl as (url: string | null) => void)(url);
   }
 
   /** Toggle verbose help — when on, `--help` lists the built-in apcore options. */
   async setVerboseHelp(verbose: boolean): Promise<void> {
-    const cli = await import('apcore-cli');
+    const cli = await import('apcore-kit/cli');
     (cli.setVerboseHelp as (verbose: boolean) => void)(verbose);
+  }
+
+  private resolveExecutor(): ApcoreExecutor {
+    if (this.executor) return this.executor;
+    if (!this.fallbackExecutor) {
+      this.fallbackExecutor = new ApcoreExecutor(
+        new Executor({
+          registry: this.registry.raw,
+          localZeroConfig: true,
+          auditDisabled: true,
+        }),
+      );
+    }
+    return this.fallbackExecutor;
   }
 
   /**

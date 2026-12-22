@@ -5,7 +5,8 @@ import { serve } from '@hono/node-server';
 import type { ServerType } from '@hono/node-server';
 import { Type } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
-import { jsonSchemaToTypeBox, ModuleError } from 'apcore-js';
+import { createIdentity, InMemoryAuditSink, jsonSchemaToTypeBox, ModuleError } from 'apcore-kit/core';
+import { ACL } from 'apcore-kit/config';
 import { createApcore, defineTool } from '../../src/index.js';
 import type { HonoApcore } from '../../src/index.js';
 import type { McpApp } from '../../src/index.js';
@@ -20,7 +21,22 @@ import type { McpApp } from '../../src/index.js';
 const MCP_HEADERS = {
   'content-type': 'application/json',
   accept: 'application/json, text/event-stream',
+  authorization: 'Bearer e2e-token',
 };
+
+const authenticator = {
+  requireAuth: true,
+  async authenticate(headers: Record<string, string>) {
+    return headers.authorization === 'Bearer e2e-token'
+      ? createIdentity('e2e-user', 'user', ['admin'])
+      : null;
+  },
+};
+
+const allowAllAcl = new ACL(
+  [{ callers: ['*'], targets: ['*'], effect: 'allow', description: 'Allow e2e calls' }],
+  'deny',
+);
 
 let app: Hono;
 let ap: HonoApcore;
@@ -51,6 +67,8 @@ beforeAll(async () => {
   app.get('/todos/:id', (c) => c.json({ id: Number(c.req.param('id')) }));
 
   ap = createApcore({
+    acl: allowAllAcl,
+    auditSink: new InMemoryAuditSink(),
     tools: [
       defineTool({
         id: 'errors.fail', description: 'Return a controlled tool failure',
@@ -100,7 +118,13 @@ beforeAll(async () => {
         handler: () => ({ secret: 'do-not-leak', visible: 'public' }),
       }),
     ],
-    mcp: { name: 'hono-apcore-e2e', version: '1.0.0', logLevel: 'ERROR', async: { enabled: true, maxConcurrent: 2, maxTasks: 4 } },
+    mcp: {
+      name: 'hono-apcore-e2e',
+      version: '1.0.0',
+      logLevel: 'ERROR',
+      authenticator,
+      async: { enabled: true, maxConcurrent: 2, maxTasks: 4 },
+    },
   });
 
   await ap.init(app);

@@ -17,8 +17,11 @@ framework integration.
 ## How it works
 
 1. [`app.ts`](./app.ts) loads [`acl.yaml`](./acl.yaml) with `ACL.load(path)` and
-   passes it to `createApcore({ acl })`, so the Executor enforces it on every
-   module call.
+   passes it to `createApcore({ acl, approvalHandler })`, so the governed
+   Executor enforces ACL and approval on every module call. Governed 0.35 gates
+   destructive tools (`orders.delete`) behind approval; the demo uses
+   `InMemoryApprovalHandler('approved')` and should be replaced with a real
+   approval flow in production.
 2. [`orders.ts`](./orders.ts) declares `orders.delete` / `orders.list` with
    `defineToolset()`.
 3. The `apcore()` middleware builds an apcore `Context` per request via

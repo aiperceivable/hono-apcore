@@ -1,8 +1,17 @@
-import { Executor } from 'apcore-js';
-import type { Context, ExecutionStrategy, PreflightResult, StepMiddleware } from 'apcore-js';
+import { BoundEntry, Executor, compileBoundEntry } from 'apcore-kit/core';
+import type {
+  ApprovalHandler,
+  AuditSink,
+  Authorizer,
+  Clock,
+  Context,
+  ExecutionPolicy,
+  OutcomeObserver,
+  PreflightResult,
+} from 'apcore-kit/core';
 
 /**
- * Thin wrapper around the upstream apcore-js `Executor`.
+ * Thin wrapper around the upstream governed `Executor`.
  *
  * Every delegation normalises `null` / `undefined` inputs to `{}` so callers
  * never have to think about nullability at the call site.
@@ -10,41 +19,32 @@ import type { Context, ExecutionStrategy, PreflightResult, StepMiddleware } from
 export class ApcoreExecutor {
   constructor(
     private readonly executor: Executor,
-    private readonly executorOptions?: Omit<ConstructorParameters<typeof Executor>[0], 'strategy'>,
+    private readonly executorOptions?: Omit<ConstructorParameters<typeof Executor>[0], 'registry'>,
   ) {}
 
-  /** The underlying apcore-js `Executor`. */
+  /** The underlying Core `Executor`. */
   get raw(): Executor {
     return this.executor;
   }
 
-  /** Observe pipeline steps using the SDK's step middleware hooks. */
-  addStepMiddleware(middleware: StepMiddleware): this {
-    this.executor.addStepMiddleware(middleware);
+  /**
+   * Attach a read-only Step 11 `OutcomeObserver` to the governed executor.
+   *
+   * The 0.35 executor has no editable middleware chain; observers receive the
+   * settled, redacted outcome.
+   */
+  addOutcomeObserver(observer: OutcomeObserver): this {
+    this.executor.addOutcomeObserver(observer);
     return this;
   }
 
-  /** Execute with an SDK pipeline trace, optionally selecting a per-call strategy. */
+  /** Execute with an SDK pipeline trace. */
   callWithTrace(
     moduleId: string,
     inputs?: Record<string, unknown> | null,
     context?: Context | null,
-    options?: { strategy?: ExecutionStrategy | string | null } | null,
   ): ReturnType<Executor['callWithTrace']> {
-    const strategy = typeof options?.strategy === 'string'
-      ? new Executor({
-          ...this.executorOptions,
-          registry: this.executor.registry,
-          middlewares: this.executor.middlewares,
-          // The running executor binds its current providers to these gates.
-          // Seeding startup providers here would revive a cleared policy.
-          acl: null,
-          approvalHandler: null,
-          policy: null,
-          strategy: options.strategy,
-        }).currentStrategy
-      : options?.strategy;
-    return this.executor.callWithTrace(moduleId, inputs ?? {}, context, { strategy });
+    return this.executor.callWithTrace(moduleId, inputs ?? {}, context);
   }
 
   /**
@@ -75,8 +75,8 @@ export class ApcoreExecutor {
   }
 
   /**
-   * Run preflight checks — schema, ACL, approval, call-chain — without
-   * executing the module.
+   * Run preflight checks — schema, authorization, approval, call-chain —
+   * without executing the module.
    */
   validate(
     moduleId: string,
@@ -84,5 +84,53 @@ export class ApcoreExecutor {
     context?: Context | null,
   ): Promise<PreflightResult> {
     return this.executor.validate(moduleId, inputs ?? {}, context);
+  }
+
+  /**
+   * Compile a Core `BoundEntry` for a network-exposed surface (MCP or A2A)
+   * from this executor's live governance providers and typed extensions.
+   *
+   * Network surfaces require a live `BoundEntry` with a trusted identity
+   * source, a non-permissive authorizer, and a real audit sink.
+   */
+  toBoundEntry(entryId: string, identitySource: unknown): BoundEntry {
+    const cfg = (
+      this.executor as unknown as {
+        governedConfig?: {
+          authorizer?: Authorizer | null;
+          auditSink?: AuditSink | null;
+          approvalHandler?: ApprovalHandler | null;
+          policy?: ExecutionPolicy | null;
+          approvalAuditCoordinator?: unknown;
+          clock?: Clock | null;
+        };
+      }
+    ).governedConfig;
+    if (!cfg) {
+      throw new Error('Cannot compile a BoundEntry from an unmanaged Executor');
+    }
+    const ext = this.executor.executionExtensions;
+    return compileBoundEntry(
+      this.executor.registry,
+      { entryId, remote: true, mode: 'authorized', audit: 'required' },
+      Executor as never,
+      {
+        authorizer: cfg.authorizer ?? null,
+        auditSink: cfg.auditSink ?? null,
+        approvalHandler: cfg.approvalHandler ?? null,
+        policy: cfg.policy ?? null,
+        approvalAuditCoordinator: cfg.approvalAuditCoordinator ?? null,
+        normalizers: ext.normalizers,
+        admissionGuards: ext.admissionGuards,
+        resourceFactories: ext.resourceFactories,
+        unitOfWorkFactory: ext.unitOfWorkFactory ?? undefined,
+        outcomeObservers: ext.outcomeObservers,
+        clock: cfg.clock ?? null,
+        ...(this.executorOptions?.settingsProvider !== undefined
+          ? { settingsProvider: this.executorOptions.settingsProvider }
+          : {}),
+        identitySource,
+      },
+    );
   }
 }

@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { load } from 'js-yaml';
-import { Registry } from 'apcore-js';
-import { createScannedModule } from 'apcore-toolkit';
+import { Registry } from 'apcore-kit/core';
+import { createScannedModule } from 'apcore-kit/toolkit/browser';
 import {
   modulesToBindings,
   renderBindingsYaml,

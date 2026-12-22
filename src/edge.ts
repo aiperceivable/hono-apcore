@@ -3,7 +3,7 @@
 //
 // Browser, worker, and edge-runtime subset of hono-apcore. It deliberately
 // excludes the optional MCP, CLI, and A2A surfaces, file-backed YAML bindings,
-// and the Node-only apcore-js re-exports. Bundlers targeting the browser or a
+// and the Node-only apcore-kit/config and ops re-exports. Bundlers targeting the browser or a
 // worker runtime select this entry through the `browser` export condition;
 // explicit consumers can also import `hono-apcore/edge`.
 // ---------------------------------------------------------------------------
@@ -85,14 +85,13 @@ export {
 } from './constants.js';
 
 // ---------------------------------------------------------------------------
-// apcore-js re-exports (browser-safe subset)
+// apcore-kit/core re-exports (portable subset)
 // ---------------------------------------------------------------------------
 export {
   Registry,
   Executor,
   Context as ApcoreRequestContext,
   createIdentity,
-  ACL,
   FunctionModule,
   TraceContext,
   ACLDeniedError,
@@ -103,10 +102,10 @@ export {
   ErrorCodes,
   DEFAULT_ANNOTATIONS,
   VERSION as APCORE_VERSION,
-} from 'apcore-js';
+} from 'apcore-kit/core';
 
 // ---------------------------------------------------------------------------
-// apcore-toolkit re-exports (browser-safe subset)
+// apcore-kit/toolkit/browser re-exports (browser-safe subset)
 // ---------------------------------------------------------------------------
 export {
   BaseScanner,
@@ -123,13 +122,13 @@ export {
   extractPathParamNames,
   substitutePathParams,
   SCANNER_VERB_MAP,
-} from 'apcore-toolkit/browser';
-export type { ScannedModule } from 'apcore-toolkit/browser';
+} from 'apcore-kit/toolkit/browser';
+export type { ScannedModule } from 'apcore-kit/toolkit/browser';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-export type { Identity } from 'apcore-js';
+export type { Identity } from 'apcore-kit/core';
 
 export type {
   ModuleAnnotations,

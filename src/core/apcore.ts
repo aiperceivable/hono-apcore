@@ -1,5 +1,13 @@
-import { Executor, Registry } from 'apcore-js';
-import type { ACL, Middleware } from 'apcore-js';
+import { Executor, ModuleError, Registry } from 'apcore-kit/core';
+import type {
+  AccessDecision,
+  AuthorizationRequest,
+  Authorizer,
+  AuthorizerVisibilityDecision,
+  Context,
+  ModuleDescriptor,
+} from 'apcore-kit/core';
+import type { ACL } from 'apcore-kit/config';
 import { ApcoreRegistry } from './registry.js';
 import { ApcoreExecutor } from './executor.js';
 import { HonoContextFactory } from '../context/hono-context.factory.js';
@@ -14,6 +22,161 @@ import type {
   RegisterObjectOptions,
   RouteScanOptions,
 } from '../types.js';
+
+const RETIRED_CONFIG_KEYS: ReadonlyArray<readonly [string, string]> = [
+  ['mcp.pipeline', 'Core fixed 11-step governed pipeline with AdmissionGuard / ResourceFactory / OutcomeObserver'],
+  ['mcp.middleware', 'typed extensions: admissionGuards (CircuitBreakerGuard), OuterRetryDriver, resourceFactories, outcomeObservers'],
+  ['pipeline', 'Core fixed 11-step governed pipeline with AdmissionGuard / ResourceFactory / OutcomeObserver'],
+  ['middleware', 'typed extensions: admissionGuards (CircuitBreakerGuard), OuterRetryDriver, resourceFactories, outcomeObservers'],
+];
+
+function readConfigKey(config: unknown, key: string): unknown {
+  if (config === null || typeof config !== 'object') return undefined;
+  const getConfigured = (config as { getConfigured?: (k: string) => unknown }).getConfigured;
+  if (typeof getConfigured === 'function') {
+    const value = getConfigured.call(config, key);
+    if (value !== undefined) return value;
+  }
+  const getDeclared = (config as { getDeclared?: (k: string) => unknown }).getDeclared;
+  if (typeof getDeclared === 'function') return getDeclared.call(config, key);
+  return undefined;
+}
+
+function assertNoRetiredConfigKeys(config: unknown): void {
+  if (config === null || typeof config !== 'object') return;
+  for (const [retiredKey, replacement] of RETIRED_CONFIG_KEYS) {
+    if (readConfigKey(config, retiredKey) !== undefined) {
+      throw new ModuleError(
+        'CONFIG_INVALID',
+        `Retired configuration key '${retiredKey}' is not supported in APCore Kit 0.3. Use ${replacement} instead.`,
+      );
+    }
+  }
+}
+
+function buildArgumentProjection(
+  args: Record<string, unknown> | null,
+): { keys: readonly string[]; types: Readonly<Record<string, string>> } | null {
+  if (args === null) return null;
+  const keys: string[] = [];
+  const types: Record<string, string> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (key === '_approval_token') continue;
+    keys.push(key);
+    types[key] =
+      value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+  }
+  return Object.freeze({ keys: Object.freeze(keys), types: Object.freeze(types) });
+}
+
+/**
+ * Edge-safe `Authorizer` adapter for a Kit `ACL` rule engine.
+ *
+ * The Node entry converts `acl` with `ACLAuthorizer` from `apcore-kit/config`
+ * (and then this helper is never called). The portable core entry uses this
+ * structural adapter so the edge bundle never imports the Node-only config
+ * module.
+ */
+function authorizerFromAcl(acl: ACL): Authorizer {
+  const candidate = acl as unknown as Partial<Authorizer> & {
+    asyncCheckAccess?: (
+      callerId: string | null,
+      targetId: string,
+      context?: Context | null,
+      options?: { arguments?: unknown } | null,
+    ) => Promise<AccessDecision & { access?: string; approvalRequired?: boolean; matchedRuleIndex?: number | null }>;
+    evaluateVisibility?: (
+      callerId: string | null,
+      targetId: string,
+      context?: Context | null,
+      allowConditional?: boolean,
+      deferDynamicConditions?: boolean,
+    ) => { visible: boolean; approvalRequired: boolean; approvalConditional?: boolean };
+  };
+  if (
+    typeof candidate.authorize === 'function' &&
+    typeof candidate.checkVisibility === 'function'
+  ) {
+    return candidate as Authorizer;
+  }
+  if (
+    typeof candidate.asyncCheckAccess !== 'function' ||
+    typeof candidate.evaluateVisibility !== 'function'
+  ) {
+    throw new TypeError('acl must be a Kit ACL (or pass an explicit authorizer)');
+  }
+
+  const authorize = async (request: AuthorizationRequest) => {
+    const callerId = request.callerId ?? request.context.callerId ?? null;
+    const annRequiresApproval = Boolean(request.annotations?.requiresApproval);
+    try {
+      if (request.phase === 'pre_execute') {
+        const vis = candidate.evaluateVisibility!(callerId, request.moduleId, request.context, true, true);
+        if (!vis.visible) {
+          return Object.freeze({ verdict: 'deny' as const, reason: `Access denied for '${request.moduleId}'` });
+        }
+        if (vis.approvalConditional) {
+          return Object.freeze({
+            verdict: 'allow_conditional' as const,
+            reason: 'Deferred to post_validation for conditional/argument policy evaluation',
+            approvalRequired: false,
+          });
+        }
+        if (vis.approvalRequired || annRequiresApproval) {
+          return Object.freeze({
+            verdict: 'require_approval' as const,
+            reason: `Approval required for '${request.moduleId}'`,
+            approvalRequired: true,
+          });
+        }
+        return Object.freeze({ verdict: 'allow' as const, reason: 'rule_match' });
+      }
+      const decision = await candidate.asyncCheckAccess!(callerId, request.moduleId, request.context, {
+        arguments: buildArgumentProjection(request.inputs),
+      });
+      const ruleId = decision.matchedRuleIndex !== undefined && decision.matchedRuleIndex !== null
+        ? String(decision.matchedRuleIndex)
+        : null;
+      if (decision.access !== 'allow') {
+        return Object.freeze({ verdict: 'deny' as const, reason: decision.reason, ruleId });
+      }
+      if (decision.approvalRequired || annRequiresApproval) {
+        return Object.freeze({ verdict: 'require_approval' as const, reason: decision.reason, ruleId, approvalRequired: true });
+      }
+      return Object.freeze({ verdict: 'allow' as const, reason: decision.reason, ruleId });
+    } catch (err) {
+      return Object.freeze({
+        verdict: 'deny' as const,
+        reason: `ACL evaluation error: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  };
+
+  const checkVisibility = (
+    moduleId: string,
+    descriptor: ModuleDescriptor,
+    context: Context,
+  ): AuthorizerVisibilityDecision => {
+    const annRequiresApproval = Boolean(descriptor?.annotations?.requiresApproval);
+    try {
+      const vis = candidate.evaluateVisibility!(context.callerId ?? null, moduleId, context, true);
+      if (!vis.visible) return Object.freeze({ visible: false, accessHint: 'denied' as const });
+      if (vis.approvalConditional) return Object.freeze({ visible: true, accessHint: 'conditional' as const });
+      if (vis.approvalRequired || annRequiresApproval) {
+        return Object.freeze({ visible: true, accessHint: 'requires_approval' as const });
+      }
+      return Object.freeze({ visible: true, accessHint: 'allowed' as const });
+    } catch (err) {
+      return Object.freeze({
+        visible: false,
+        accessHint: 'denied' as const,
+        reason: `ACL visibility evaluation error: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  };
+
+  return { authorize, checkVisibility };
+}
 
 /**
  * Core entry point for wiring apcore into a Hono app.
@@ -52,21 +215,49 @@ export class HonoApcore {
     this.options = options;
     this.settings = loadSettings(undefined, options.settings);
 
+    assertNoRetiredConfigKeys(options.config);
+    if ('middleware' in (options as Record<string, unknown>) &&
+        (options as Record<string, unknown>)['middleware'] != null) {
+      throw new ModuleError(
+        'CONFIG_INVALID',
+        'Legacy Middleware is retired in APCore Kit 0.3; use Authorizer, ApprovalHandler, AuditSink, or typed extensions (normalizers, admissionGuards, resourceFactories, unitOfWorkFactory, outcomeObservers).',
+      );
+    }
+
     const registry = new Registry({
-      config: options.config,
-      extensionsDir: options.extensionsDir ?? null,
+      registryNamespace: options.registryNamespace ?? null,
     });
-    const executorOptions = {
-      ...options.executorOptions,
+
+    const provided = options.executorOptions ?? {};
+    const authorizer: Authorizer | null =
+      options.authorizer ??
+      provided.authorizer ??
+      (options.acl ? authorizerFromAcl(options.acl as ACL) : null);
+    const auditSink = options.auditSink ?? provided.auditSink ?? null;
+    const auditDisabled = provided.auditDisabled ?? options.auditDisabled ?? auditSink === null;
+    const localZeroConfig = provided.localZeroConfig ?? options.localZeroConfig ?? authorizer === null;
+    const approvalHandler = options.approvalHandler ?? provided.approvalHandler ?? null;
+
+    const executor = new Executor({
+      ...provided,
       registry,
-      config: options.config,
-      acl: (options.acl as ACL | null) ?? null,
-      middlewares: (options.middleware as Middleware[]) ?? null,
-    };
-    const executor = new Executor(executorOptions);
+      authorizer,
+      auditSink,
+      auditFailurePolicy: options.auditFailurePolicy ?? provided.auditFailurePolicy ?? 'fail_closed',
+      approvalHandler,
+      localZeroConfig,
+      auditDisabled,
+    });
 
     this.registry = new ApcoreRegistry(registry);
-    this.executor = new ApcoreExecutor(executor, executorOptions);
+    this.executor = new ApcoreExecutor(executor, {
+      ...provided,
+      authorizer,
+      auditSink,
+      approvalHandler,
+      localZeroConfig,
+      auditDisabled,
+    });
     this.contextFactory = new HonoContextFactory();
   }
 
@@ -179,15 +370,31 @@ export class HonoApcore {
     };
   }
 
+  private hasConfiguredExtensions(): boolean {
+    if (this.options.extensionsDir) return true;
+    const config = this.options.config as unknown;
+    return (
+      readConfigKey(config, 'extensions.root') !== undefined ||
+      readConfigKey(config, 'extensions.roots') !== undefined
+    );
+  }
+
+  /**
+   * Discover filesystem extensions configured through `extensionsDir` or the
+   * Config Bus. Overridden by the Node entry to use `apcore-kit/toolkit`.
+   */
+  protected async discoverExtensions(): Promise<number> {
+    return this.registry.discover({
+      roots: this.options.extensionsDir ? [this.options.extensionsDir] : undefined,
+      config: this.options.extensionsDir ? undefined : (this.options.config as unknown),
+    });
+  }
+
   private async runInit(app?: HonoAppLike, routeOptions?: RouteScanOptions): Promise<void> {
     if (!this.settings.enabled) return;
 
-    if (
-      this.options.extensionsDir ||
-      this.options.config?.getDeclared('extensions.root') !== undefined ||
-      this.options.config?.getDeclared('extensions.roots') !== undefined
-    ) {
-      await this.registry.discover();
+    if (this.hasConfiguredExtensions()) {
+      await this.discoverExtensions();
     }
 
     if (this.options.tools?.length) {

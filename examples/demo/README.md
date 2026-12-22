@@ -176,7 +176,11 @@ pnpm dev
 JWT_SECRET=my-secret pnpm dev
 ```
 
-Delete `acl.yaml` to run without enforcement.
+Without `JWT_SECRET`, the demo uses a documented fallback demo secret so local
+network MCP still has a verified identity source. Delete `acl.yaml` to run with
+a permissive demo ACL. Destructive tools require approval in governed 0.35;
+the demo supplies `InMemoryApprovalHandler('approved')` and should be replaced
+with a real human-in-the-loop handler in production.
 
 ## System modules
 

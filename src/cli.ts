@@ -3,8 +3,8 @@ import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { resolve as resolvePath } from 'node:path';
-import { formatModules } from 'apcore-toolkit';
-import type { ScannedModule } from 'apcore-toolkit';
+import { formatModules } from 'apcore-kit/toolkit';
+import type { ScannedModule } from 'apcore-kit/toolkit';
 import { HonoApcore } from './core/apcore.node.js';
 import { HonoRouteScanner } from './scanners/hono-route-scanner.js';
 import type { HonoAppLike } from './scanners/hono-route-scanner.js';
@@ -230,7 +230,15 @@ async function commandExport(entry: string, values: Record<string, unknown>): Pr
 
   const mcp =
     instance.mcp ?? new ApcoreMcpService(instance.registry, instance.executor, {});
-  const tools = await mcp.toOpenaiTools();
+  let tools: unknown[];
+  try {
+    tools = await mcp.toOpenaiTools();
+  } catch (err) {
+    // Route scanners emit free-form body/query schemas that OpenAI strict
+    // mode cannot represent; fall back to permissive export.
+    if ((err as { code?: string }).code !== 'BINDING_STRICT_SCHEMA_INCOMPATIBLE') throw err;
+    tools = await mcp.toOpenaiTools({ strict: false });
+  }
   await emit(JSON.stringify(tools, null, 2), values['out'] as string | undefined);
 }
 
@@ -258,7 +266,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   });
 
   if (values.version) {
-    const { VERSION } = await import('apcore-js');
+    const { VERSION } = await import('apcore-kit/core');
     process.stdout.write(`hono-apcore (apcore-js ${VERSION})\n`);
     return 0;
   }

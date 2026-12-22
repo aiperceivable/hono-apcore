@@ -1,6 +1,14 @@
-import type { Config, Executor, ModuleAnnotations } from 'apcore-js';
+import type { ACL, Config } from 'apcore-kit/config';
+import type {
+  ApprovalHandler,
+  AuditFailurePolicy,
+  AuditSink,
+  Authorizer,
+  Executor,
+  ModuleAnnotations,
+} from 'apcore-kit/core';
 
-// Re-export upstream types from apcore-js
+// Re-export upstream types from apcore-kit/core
 export type {
   ModuleAnnotations,
   ModuleExample,
@@ -11,7 +19,7 @@ export type {
   PreflightResult,
   PreflightCheckResult,
   ValidationResult,
-} from 'apcore-js';
+} from 'apcore-kit/core';
 
 // ---------------------------------------------------------------------------
 // Tool definition types
@@ -110,17 +118,26 @@ export interface ApToolsetOptions {
 export interface HonoApcoreCoreOptions {
   /** SDK configuration shared by the Registry and Executor. */
   config?: Config;
-  /** SDK strategy, approval, policy, toggle and event options. */
-  executorOptions?: Omit<
-    ConstructorParameters<typeof Executor>[0],
-    'registry' | 'config' | 'acl' | 'middlewares'
-  >;
-  /** Directory scanned by `Registry.discover()` for filesystem extensions. */
+  /** Governed Executor options (approval handler, policy, typed extensions, clock). */
+  executorOptions?: Omit<ConstructorParameters<typeof Executor>[0], 'registry'>;
+  /** Directory scanned for filesystem extensions during `init()`. */
   extensionsDir?: string | null;
-  /** apcore `ACL` instance enforced by the Executor on every call. */
-  acl?: unknown | null;
-  /** apcore `Middleware` instances installed on the Executor. */
-  middleware?: unknown[];
+  /** Kit `ACL` instance wrapped in `ACLAuthorizer` on the governed Executor. */
+  acl?: ACL | null;
+  /** Custom Core `Authorizer` (takes precedence over `acl`). */
+  authorizer?: Authorizer | null;
+  /** Core `AuditSink` for governed invocation intent/outcome audit records. */
+  auditSink?: AuditSink | null;
+  /** Audit failure policy (`'fail_closed'` or `'fail_open'`). */
+  auditFailurePolicy?: AuditFailurePolicy;
+  /** Optional governed `ApprovalHandler` (3-method protocol). */
+  approvalHandler?: ApprovalHandler | null;
+  /** Disable governed audit writes. Defaults to true when no auditSink is set. */
+  auditDisabled?: boolean;
+  /** Force zero-config local mode (no authorizer required). */
+  localZeroConfig?: boolean;
+  /** Namespace identifier used for 9-field approval bindings. */
+  registryNamespace?: string | null;
   /** Tools registered eagerly during construction. */
   tools?: ApToolDefinition[];
   /** Route-scanner configuration used by {@link HonoApcore.scanRoutes}. */
@@ -141,7 +158,7 @@ export interface HonoApcoreOptions extends HonoApcoreCoreOptions {
   a2a?: ApcoreA2aOptions;
 }
 
-/** Options for the MCP surface. Mirrors `apcore-mcp`'s serve options. */
+/** Options for the MCP surface. Mirrors `apcore-kit/mcp`'s serve options. */
 export interface ApcoreMcpOptions {
   /** SDK Async Task Bridge controls; enabled by default upstream. */
   async?: boolean | { enabled?: boolean; maxConcurrent?: number; maxTasks?: number };
@@ -169,7 +186,7 @@ export interface ApcoreMcpOptions {
   exemptPaths?: string[];
   approvalHandler?: unknown;
   outputFormatter?: (result: Record<string, unknown>) => string;
-  /** Enable the full observability stack (metrics + usage middleware). */
+  /** Enable the full observability stack (metrics + usage observers). */
   observability?: unknown;
   /** Built-in output format ("json", "csv", "jsonl"). */
   outputFormat?: 'json' | 'csv' | 'jsonl';
@@ -177,12 +194,6 @@ export interface ApcoreMcpOptions {
   redactOutput?: boolean;
   /** Attach a pipeline trace to tool responses. Default: false. */
   trace?: boolean;
-  /** Execution strategy name. */
-  strategy?: string;
-  /** Additional apcore middleware installed on the MCP executor. */
-  mcpMiddleware?: unknown[];
-  /** Optional ACL instance for this MCP server. */
-  mcpAcl?: unknown;
   /** Pluggable ApprovalStore for async approval polling. */
   approvalStore?: unknown;
   /** Callback invoked when a new approval is requested. */

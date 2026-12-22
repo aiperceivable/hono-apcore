@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CancelToken, Context } from 'apcore-js';
+import { CancelToken, Context } from 'apcore-kit/core';
 import { Hono } from 'hono';
 import { HonoRouteScanner, buildRequestUrl } from '../../src/scanners/hono-route-scanner.js';
 import { HonoContextFactory } from '../../src/context/hono-context.factory.js';

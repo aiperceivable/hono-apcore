@@ -3,7 +3,7 @@ import type { ApcoreRegistry } from '../core/registry.js';
 import type { ApcoreMcpOptions } from '../types.js';
 
 /**
- * The embeddable MCP app returned by `apcore-mcp`'s `asyncServe()`.
+ * The embeddable MCP app returned by `apcore-kit/mcp`'s `asyncServe()`.
  *
  * `handler` is a Node.js `(req, res)` function — see
  * {@link mountMcp} for wiring it into a Hono app on the Node runtime.
@@ -34,7 +34,6 @@ const SHARED_OPTION_KEYS = [
   'outputFormat',
   'redactOutput',
   'trace',
-  'strategy',
 ] as const;
 
 /** Options only `serve()` understands (they configure a standalone server). */
@@ -53,18 +52,27 @@ const SERVE_ONLY_KEYS = [
   'explorerProjectUrl',
 ] as const;
 
-/** Options renamed on their way to `apcore-mcp`. */
-const RENAMED_OPTIONS: Record<string, string> = {
-  mcpMiddleware: 'middleware',
-  mcpAcl: 'acl',
-};
+const RETIRED_OPTION_KEYS = ['mcpAcl', 'mcpMiddleware', 'strategy'] as const;
+
+function assertNoRetiredOptions(options: Record<string, unknown>): void {
+  for (const key of RETIRED_OPTION_KEYS) {
+    if (options[key] !== undefined) {
+      throw new Error(
+        `MCP option '${key}' is retired in APCore Kit 0.3. ` +
+          'Configure the authorizer on createApcore({ acl | authorizer }), ' +
+          'install Step 11 OutcomeObservers on executorOptions, ' +
+          'and use the fixed governed pipeline.',
+      );
+    }
+  }
+}
 
 /**
  * Manages the MCP (Model Context Protocol) server for a Hono app.
  *
- * `apcore-mcp` is an **optional** peer dependency and is loaded lazily, so
- * importing `hono-apcore` stays safe on runtimes without `node:http`
- * (Workers, Deno, Bun) as long as the MCP surface goes unused there.
+ * `apcore-kit/mcp` is loaded lazily, so importing `hono-apcore` stays safe on
+ * runtimes without `node:http` (Workers, Deno, Bun) as long as the MCP
+ * surface goes unused there.
  *
  * Two deployment shapes are supported:
  *
@@ -72,6 +80,13 @@ const RENAMED_OPTIONS: Record<string, string> = {
  *   to the Hono HTTP server. Configure `transport` to enable it.
  * - **Embedded** — {@link asyncServe} returns a request handler that
  *   {@link mountMcp} wires into the Hono app itself, so one port serves both.
+ *
+ * Network transports (Streamable HTTP, SSE, and embedded HTTP) require a
+ * transport `authenticator` and fail-closed governance (an authorizer plus a
+ * real `auditSink` on the Hono app). When satisfied, the service hands
+ * `apcore-kit/mcp` a live Core `BoundEntry` compiled from the app's
+ * governance. `stdio` remains a local single-principal transport and uses the
+ * app's governed executor directly.
  */
 export class ApcoreMcpService {
   private _isRunning = false;
@@ -120,20 +135,23 @@ export class ApcoreMcpService {
    *   `hono-apcore serve` command accepts.
    */
   async start(overrides: Partial<ApcoreMcpOptions> = {}): Promise<void> {
-    const { serve } = await import('apcore-mcp');
+    assertNoRetiredOptions(overrides as Record<string, unknown>);
+    const merged = { ...this.options, ...overrides } as ApcoreMcpOptions;
+    assertNoRetiredOptions(merged as Record<string, unknown>);
+
+    const { serve } = await import('apcore-kit/mcp');
     this._isRunning = true;
 
     const serveOptions: Record<string, unknown> = {
-      ...this.collectOptions(SHARED_OPTION_KEYS),
-      ...this.collectOptions(SERVE_ONLY_KEYS),
+      ...this.collectOptions(merged, SHARED_OPTION_KEYS),
+      ...this.collectOptions(merged, SERVE_ONLY_KEYS),
     };
-
     for (const [key, value] of Object.entries(overrides)) {
-      if (value !== undefined) serveOptions[RENAMED_OPTIONS[key] ?? key] = value;
+      if (value !== undefined) serveOptions[key] = value;
     }
 
     await (serve as (executor: unknown, options: unknown) => Promise<void>)(
-      this.executor.raw,
+      this.backendFor(merged),
       serveOptions,
     );
   }
@@ -153,11 +171,12 @@ export class ApcoreMcpService {
     dynamic?: boolean;
   }): Promise<McpApp> {
     if (this._app) return this._app;
+    assertNoRetiredOptions(this.options as Record<string, unknown>);
 
-    const { asyncServe } = await import('apcore-mcp');
+    const { asyncServe } = await import('apcore-kit/mcp');
 
     const asyncOptions: Record<string, unknown> = {
-      ...this.collectOptions(SHARED_OPTION_KEYS),
+      ...this.collectOptions(this.options, SHARED_OPTION_KEYS),
       explorer: options?.explorer ?? this.options.explorer,
       explorerPrefix: options?.explorerPrefix ?? this.options.explorerPrefix,
       allowExecute: options?.allowExecute ?? this.options.allowExecute,
@@ -176,7 +195,7 @@ export class ApcoreMcpService {
 
     this._app = (await (
       asyncServe as (executor: unknown, options: unknown) => Promise<McpApp>
-    )(this.executor.raw, asyncOptions)) as McpApp;
+    )(this.backendFor(this.options, true), asyncOptions)) as McpApp;
 
     return this._app;
   }
@@ -210,7 +229,7 @@ export class ApcoreMcpService {
     tags?: string[];
     prefix?: string;
   }): Promise<unknown[]> {
-    const { toOpenaiTools } = await import('apcore-mcp');
+    const { toOpenaiTools } = await import('apcore-kit/mcp/openai');
     return (toOpenaiTools as (executor: unknown, options?: unknown) => unknown[])(
       this.executor.raw,
       options ?? {
@@ -224,18 +243,28 @@ export class ApcoreMcpService {
   // Private helpers
   // -------------------------------------------------------------------------
 
-  /** Collect the defined values for `keys`, applying any option renames. */
-  private collectOptions(keys: readonly string[]): Record<string, unknown> {
+  /**
+   * Network MCP transports require a live `BoundEntry` with transport-verified
+   * identity; `stdio` stays on the local governed executor.
+   */
+  private backendFor(options: ApcoreMcpOptions, forceNetwork = false): unknown {
+    const transport = options.transport;
+    const isLocalStdio = !forceNetwork && (transport === undefined || transport === 'stdio');
+    if (isLocalStdio) return this.executor.raw;
+    if (options.authenticator == null) return this.executor.raw;
+    return this.executor.toBoundEntry('apcore-mcp', options.authenticator);
+  }
+
+  /** Collect the defined values for `keys`. */
+  private collectOptions(
+    options: ApcoreMcpOptions,
+    keys: readonly string[],
+  ): Record<string, unknown> {
     const result: Record<string, unknown> = {};
 
     for (const key of keys) {
-      const value = (this.options as Record<string, unknown>)[key];
+      const value = (options as Record<string, unknown>)[key];
       if (value !== undefined) result[key] = value;
-    }
-
-    for (const [from, to] of Object.entries(RENAMED_OPTIONS)) {
-      const value = (this.options as Record<string, unknown>)[from];
-      if (value !== undefined) result[to] = value;
     }
 
     return result;

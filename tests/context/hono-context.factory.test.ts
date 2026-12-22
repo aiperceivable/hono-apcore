@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createIdentity } from 'apcore-js';
+import { createIdentity } from 'apcore-kit/core';
 import {
   HonoContextFactory,
   defaultContextFactory,

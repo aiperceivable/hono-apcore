@@ -1,5 +1,5 @@
-import { Context as ApcoreContext, TraceContext, createIdentity } from 'apcore-js';
-import type { Identity, TraceParent } from 'apcore-js';
+import { Context as ApcoreContext, TraceContext, createIdentity } from 'apcore-kit/core';
+import type { Identity, TraceParent } from 'apcore-kit/core';
 
 /**
  * Anything this factory can read request headers from.

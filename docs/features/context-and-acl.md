@@ -1,9 +1,9 @@
 # Context and ACL
 
 Every apcore module call carries a `Context`: who the caller is, the trace they
-belong to, and any correlation data. That context is what apcore's ACL, approval
-gate, and observability middleware read — so getting it right is what puts your
-Hono routes under governance.
+belong to, and any correlation data. That context is what apcore's governed
+authorizer, approval gate, and Step 11 outcome observers read — so getting it
+right is what puts your Hono routes under governance.
 
 ## The middleware
 
@@ -110,15 +110,24 @@ See [`examples/acl_demo`](../../examples/acl_demo) for the whole thing.
 ## Loading an ACL
 
 ```ts
-import { ACL, Config } from 'apcore-js';
+import { ACL, Config } from 'apcore-kit/config';
+import { InMemoryAuditSink, InMemoryApprovalHandler } from 'apcore-kit/core';
 
 // Explicit path — independent of the working directory
 const acl = ACL.load(join(here, 'acl.yaml'));
 
 // Or discovery: apcore.yaml's acl.root, resolved from the process CWD
-const acl = ACL.discover(Config.discover()) ?? undefined;
+const config = Config.discover();
+const discovered = ACL.discover(config) ?? undefined;
 
-createApcore({ acl });
+const ap = createApcore({
+  config,
+  acl: discovered ?? acl,
+  // Network MCP/A2A surfaces require a real audit sink and fail-closed audit.
+  auditSink: new InMemoryAuditSink(),
+  // 0.35 gates destructive modules behind approval by default.
+  approvalHandler: new InMemoryApprovalHandler('approved'),
+});
 ```
 
 `apcore.yaml` requires `version` and `project.name` alongside whatever else it
@@ -156,11 +165,14 @@ Rules are first-match-wins; anything matching none falls through to
 `max_call_depth`, `$or`, `$not`. Register your own with
 `ACL.registerCondition()`.
 
-### The caller of an unauthenticated MCP call is `@external`
+### Unauthenticated callers are `@external` in local assembly
 
-This trips people up. When a call reaches the Executor with **no identity at
-all** — which is what an MCP request without an authenticator produces — the ACL
-evaluates the caller as `@external`, *not* `"anonymous"`. A rule written as
+Network MCP and A2A serving now mandates a transport `authenticator` and
+fail-closed governance (authorizer + real audit sink), so a remote request
+without credentials is rejected before dispatch. In local assembly — for
+example MCP over `stdio`, or a local Executor call without a Context identity —
+a call reaching the Executor with **no identity at all** is evaluated by the ACL
+as the caller `@external`, *not* `"anonymous"`. A rule written as
 `callers: ["anonymous"]` will not match it, and with `default_effect: deny`
 every such call is denied.
 
@@ -187,9 +199,9 @@ rules:
       identity_types: ["user"]
 ```
 
-With `JWTAuthenticator` configured, the token's `sub` becomes `identity.id` and
-its `type` claim becomes `identity.type`, so the second rule matches only real
-callers.
+With `JWTAuthenticator` from `apcore-kit/mcp` configured, the token's `sub`
+becomes `identity.id` and its `type` claim becomes `identity.type`, so the
+second rule matches only real callers.
 
 ## Scanned routes and identity
 

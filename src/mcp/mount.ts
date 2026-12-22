@@ -41,7 +41,7 @@ function nodeBindings(c: unknown): NodeBindings | null {
 }
 
 /**
- * Wrap `apcore-mcp`'s Node request handler as a Hono handler.
+ * Wrap `apcore-kit/mcp`'s Node request handler as a Hono handler.
  *
  * The MCP transport speaks Streamable HTTP with SSE, which needs direct
  * control of the response stream — so the handler writes to the Node

@@ -127,9 +127,9 @@ export function loadSettings(
 
 /**
  * Translate the canonical `APCORE_TRANSPORT` value to the transport name
- * `apcore-mcp` expects.
+ * `apcore-kit/mcp` expects.
  *
- * `"http"` is the ecosystem-wide spelling; `apcore-mcp` calls the same
+ * `"http"` is the ecosystem-wide spelling; `apcore-kit/mcp` calls the same
  * transport `"streamable-http"`.
  */
 export function toMcpTransport(

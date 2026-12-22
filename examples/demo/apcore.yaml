@@ -1,5 +1,5 @@
-# apcore configuration — auto-discovered by apcore-js from the working directory.
-# See https://github.com/aiperceivable/apcore-typescript for all options.
+# apcore configuration — auto-discovered by apcore-kit/config from the working directory.
+# See https://apcore-kit.apstack.org/ for all options.
 
 version: "1.0.0"
 
@@ -14,8 +14,6 @@ acl:
 
 sys_modules:
   enabled: true          # Registers system tools: health, usage, toggle_feature, reload, manifest
-  events:
-    enabled: true        # Emits module.toggled events for the audit trail
 
 apcore-mcp:
   log_level: INFO

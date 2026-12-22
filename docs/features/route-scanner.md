@@ -22,7 +22,7 @@ each entry the scanner:
    route are still one endpoint;
 3. applies `includePaths` / `excludePaths` (glob-style, via apcore's
    `matchPattern`) and any per-route `skip`;
-4. derives the module ID with apcore-toolkit's `generateSuggestedAlias()`;
+4. derives the module ID with `apcore-kit/toolkit/browser`'s `generateSuggestedAlias()`;
 5. infers annotations from the HTTP method;
 6. builds an input schema from the path parameters and the method;
 7. builds an execute function that replays the route through `app.request()`.
@@ -62,7 +62,7 @@ routes.overrides, or drop it with routes.excludePaths.
 
 ## Inferred annotations
 
-From apcore-toolkit's `BaseScanner.inferAnnotationsFromMethod()`, following
+From `apcore-kit/toolkit/browser`'s `BaseScanner.inferAnnotationsFromMethod()`, following
 RFC 9110 safe-method semantics:
 
 | Method | Annotations |

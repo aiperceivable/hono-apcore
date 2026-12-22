@@ -1,5 +1,5 @@
 import { Type } from '@sinclair/typebox';
-import { getCurrentIdentity } from 'apcore-mcp';
+import { getCurrentIdentity } from 'apcore-kit/mcp';
 import { defineToolset } from 'hono-apcore';
 import { todoStore } from './todo.store.js';
 

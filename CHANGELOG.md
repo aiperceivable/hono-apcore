@@ -6,6 +6,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.4.0] - 2026-12-21
+
+### Changed
+
+- Migrate to the unified APCore SDK: **`apcore-kit` 0.3.0** with **`apcore-js`
+  0.35.0**. The split `apcore-toolkit`, `apcore-mcp`, `apcore-cli`, and
+  `apcore-a2a` packages are retired and replaced by `apcore-kit` subpaths
+  (`apcore-kit/core`, `apcore-kit/toolkit`, `apcore-kit/toolkit/browser`,
+  `apcore-kit/config`, `apcore-kit/ops`, `apcore-kit/mcp`,
+  `apcore-kit/mcp/openai`, `apcore-kit/cli`, `apcore-kit/cli/embedded`, and
+  `apcore-kit/a2a`).
+- `apcore-js` and `apcore-kit` are `peerDependencies` (with overlapping Core
+  ranges) so the host and Kit share one Core copy. Optional peer dependencies
+  mirror the Kit Option B surface peers that the loaded subpaths require.
+- Raise `hono` to 5.0.3, `@hono/node-server` to 2.1.13, `zod` to 4.6.7,
+  `vitest` / `@vitest/coverage-v8` to 5.1.2, `typescript` to 7.1.2,
+  `tsx` to 4.23.16, `@types/node` to 26.6.12, and refresh the locked
+  SDK peers (`@modelcontextprotocol/*`, `@a2a-js/sdk`, `express`, `ajv`,
+  `commander`, `js-yaml`, `jsonwebtoken`, `string-width`, `wrap-ansi`).
+  Requires Node.js >= 22.12.
+- Switch to the 0.35 governed 11-step Executor. `createApcore()` now accepts
+  `authorizer`, `acl` (wrapped in `ACLAuthorizer`), `auditSink`,
+  `auditFailurePolicy`, `approvalHandler`, `auditDisabled`, and
+  `localZeroConfig`; `executorOptions` forwards typed extensions
+  (`normalizers`, `admissionGuards`, `resourceFactories`,
+  `unitOfWorkFactory`, `outcomeObservers`, `policy`, `clock`).
+- Use the 3-method `ApprovalHandler` protocol (`requestApproval`,
+  `verifyApproval`, `consumeApproval`) and `InMemoryApprovalHandler`; retire
+  `CallbackApprovalHandler` and legacy handler classes. Governed destructive
+  tools require approval by default.
+- Registry and Executor wrappers use the Core governed APIs:
+  `callWithTrace()` has no named strategies and `addStepMiddleware()` is
+  replaced by `addOutcomeObserver()`. Keep authored JSON Schemas intact on
+  `FunctionModule` so the shared `openai_strict` validator sees the original
+  schema.
+- Network MCP and A2A surfaces are fail-closed: they require a transport
+  `authenticator`, a non-permissive authorizer, and a real `auditSink` from
+  the Hono app, and compile a live Core `BoundEntry` from the app's
+  governance. `stdio` MCP and loopback standalone A2A without auth stay on the
+  local governed executor.
+- `ApcoreMcpService.toOpenaiTools()` loads `apcore-kit/mcp/openai`; the
+  `hono-apcore export` CLI falls back to permissive export when a scanned
+  route schema uses features incompatible with OpenAI strict mode.
+- `ApcoreCliService` builds an embedded `apcore-kit/cli/embedded` program over
+  the supplied Registry and governed Executor, and binds a terminal approval
+  bridge for `--yes` / `--approval-timeout` when the host has no handler.
+- Retired configuration keys `middleware`, `mcp.middleware`, `pipeline`, and
+  `mcp.pipeline` fail startup with `CONFIG_INVALID`. Retired JS options
+  (`middleware`, `mcpAcl`, `mcpMiddleware`, `strategy`) are rejected or
+  removed.
+- Extension discovery uses `apcore-kit/toolkit`'s bounded filesystem
+  discoverer (`FilesystemDiscoverer` / `createDiscoveryRegistry`) through
+  `ApcoreRegistry.discover()`; extension modules use explicit `default` or
+  `module` exports.
+- Binding YAML entries without a description default to their module ID so
+  they remain registerable under the stricter Core registry validation.
+- The edge entry re-exports only `apcore-kit/core` and
+  `apcore-kit/toolkit/browser`; `ACL`, `ACLAuthorizer`, and `Config` come from
+  `apcore-kit/config` and `registerSysModules` from `apcore-kit/ops` in the
+  Node entry. `ACLAuthorizer` is newly re-exported from the Node entry.
+- Update examples, documentation, SDK upgrade notes, and CI (Node 26,
+  typecheck step).
+
+
 
 ## [0.3.4] - 2026-11-20
 

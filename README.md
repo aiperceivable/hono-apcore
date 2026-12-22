@@ -21,24 +21,36 @@ you already have.
 ## Installation
 
 ```bash
-npm install hono-apcore hono
+npm install hono-apcore hono apcore-js apcore-kit
 ```
 
-Optional peers, installed only for the surfaces you use:
+`apcore-js` (`^0.35.0`) and `apcore-kit` (`^0.3.0`) are required peers, so the
+host and the unified APCore Kit share one Core copy. Optional peers follow
+Option B — install only the ones for the surfaces you use:
 
 ```bash
-npm install apcore-mcp @modelcontextprotocol/sdk   # MCP server + Tool Explorer
-npm install @hono/node-server                      # mountMcp() on the Node runtime
-npm install apcore-cli                             # CLI surface
-npm install apcore-a2a                             # A2A agent surface
-npm install @sinclair/typebox                      # TypeBox schemas (recommended)
-npm install zod                                    # Zod schemas
+# MCP surface + Tool Explorer (apcore-kit/mcp)
+npm install @modelcontextprotocol/sdk@1.32.2 @modelcontextprotocol/node@2.1.2 \
+  @modelcontextprotocol/server@2.4.0 express ajv jsonwebtoken js-yaml mcp-embedded-ui
+
+# A2A surface (apcore-kit/a2a)
+npm install @a2a-js/sdk express jsonwebtoken js-yaml
+
+# CLI surface (apcore-kit/cli)
+npm install commander ajv @sinclair/typebox string-width wrap-ansi js-yaml
+
+# mountMcp() on the Node runtime
+npm install @hono/node-server
+
+# Schema dialects (detected structurally; optional)
+npm install @sinclair/typebox zod
 ```
 
-**Requirements:** Node.js >= 20, Hono >= 4 (tested with Hono 4.13).
-SDK minimums: apcore-js 0.32.3, apcore-toolkit 0.14.1; optional peers
-apcore-mcp 0.23.5, apcore-cli 0.12.7, and apcore-a2a 0.8.5.
-See [SDK upgrade notes](./docs/sdk-upgrade.md) for compatibility changes and new options.
+**Requirements:** Node.js >= 22.12, Hono >= 5 (tested with Hono 5.0.3),
+`apcore-js` ^0.35.0, and `apcore-kit` ^0.3.0. The retired split packages
+(`apcore-toolkit`, `apcore-mcp`, `apcore-cli`, `apcore-a2a`) are no longer
+used. See [SDK upgrade notes](./docs/sdk-upgrade.md) for the migration and
+governance rules.
 
 ## Quick start
 
@@ -75,12 +87,25 @@ export const todoTools = defineToolset({
 ```ts
 // app.ts
 import { Hono } from 'hono';
-import { apcore, createApcore } from 'hono-apcore';
+import { InMemoryAuditSink } from 'apcore-kit/core';
+import { JWTAuthenticator } from 'apcore-kit/mcp';
+import { ACL, apcore, createApcore } from 'hono-apcore';
 import { todoTools } from './todo.tools.js';
 
 export const ap = createApcore({
   tools: todoTools,
-  mcp: { name: 'my-app', explorer: true, allowExecute: true },
+  // Network MCP serves under fail-closed governance with verified identity.
+  acl: new ACL(
+    [{ callers: ['*'], targets: ['todo.list', 'todo.add'], effect: 'allow', description: 'demo' }],
+    'deny',
+  ),
+  auditSink: new InMemoryAuditSink(),
+  mcp: {
+    name: 'my-app',
+    explorer: true,
+    allowExecute: true,
+    authenticator: new JWTAuthenticator({ key: process.env.JWT_SECRET ?? 'change-me' }),
+  },
 });
 
 export const app = new Hono();
@@ -198,11 +223,25 @@ it.
 
 ```ts
 createApcore({
-  config?: Config,                // shared SDK configuration, including extension roots
-  executorOptions?: { strategy?, approvalHandler?, policy?, toggleState?, eventEmitter? },
-  extensionsDir?: string | null,   // scanned by Registry.discover()
-  acl?: ACL,                       // enforced by the Executor on every call
-  middleware?: Middleware[],       // apcore middleware installed on the Executor
+  config?: Config,                // shared Kit config, including extension roots
+  executorOptions?: {
+    approvalHandler?: ApprovalHandler,
+    policy?: ExecutionPolicy,
+    normalizers?: readonly InputNormalizer[],
+    admissionGuards?: readonly AdmissionGuard[],
+    resourceFactories?: readonly ResourceFactory[],
+    unitOfWorkFactory?: UnitOfWorkFactory,
+    outcomeObservers?: readonly OutcomeObserver[],
+    clock?: Clock,
+  },
+  extensionsDir?: string | null,   // scanned by the bounded toolkit discoverer
+  acl?: ACL,                       // wrapped in ACLAuthorizer for the governed Executor
+  authorizer?: Authorizer,         // custom Core Authorizer (wins over acl)
+  auditSink?: AuditSink,           // governed intent/outcome audit records
+  auditFailurePolicy?: 'fail_closed' | 'fail_open',
+  approvalHandler?: ApprovalHandler,
+  auditDisabled?: boolean,         // defaults to true when no auditSink is given
+  localZeroConfig?: boolean,       // defaults to true when no authorizer is given
   bindings?: string,               // YAML bindings file loaded during init()
   tools?: ApToolDefinition[],      // registered during init()
   routes?: RouteScanOptions,       // route-scanner configuration
@@ -212,6 +251,13 @@ createApcore({
   a2a?: ApcoreA2aOptions,          // presence enables the A2A surface
 })
 ```
+
+The governed 0.35 `Executor` has one fixed 11-step pipeline. `Middleware`,
+`ExecutionStrategy`, `PipelineEngine`, and `addStepMiddleware()` are retired;
+custom behavior goes through `Normalizer`, `AdmissionGuard`, `ResourceFactory`,
+`UnitOfWorkFactory`, `OutcomeObserver`, `Authorizer`, `ApprovalHandler`, and
+`AuditSink`. Declaring `middleware`, `mcp.middleware`, `pipeline`, or
+`mcp.pipeline` in `config` fails startup with `CONFIG_INVALID`.
 
 | Method | Description |
 | --- | --- |
@@ -226,10 +272,12 @@ createApcore({
 | `toOpenaiTools(opts?)` | OpenAI-compatible function definitions |
 | `close()` | Shut down the MCP and A2A surfaces |
 
-The executor also exposes `callWithTrace(id, inputs?, context?, { strategy? })`
-and `addStepMiddleware(middleware)`. Strategies can be SDK instances or registered
-names. `config` is passed to both SDK objects; an explicitly configured
-`extensions.root` or `extensions.roots` is discovered during `init()`.
+The executor also exposes `callWithTrace(id, inputs?, context?)` and
+`addOutcomeObserver(observer)`. There are no named strategies. `config` is
+passed to the Kit discovery/settings layers; an explicitly configured
+`extensions.root` or `extensions.roots` is discovered during `init()` through
+`apcore-kit/toolkit`'s bounded filesystem discoverer (extension files use
+explicit `default` or `module` exports).
 
 ### `apcore(instance | options, middlewareOptions?)`
 
@@ -297,10 +345,18 @@ Key MCP options:
 | `authenticator` / `requireAuth` / `exemptPaths` | | JWT or custom auth |
 | `tags` / `prefix` | | Expose only matching modules |
 | `validateInputs` | `boolean` | Enforce input schemas on every call |
-| `observability` | | Metrics + usage middleware and their endpoints |
+| `observability` | | Metrics + usage Step 11 observers and their endpoints |
 | `outputFormat` / `outputFormatter` / `redactOutput` / `trace` | | Result serialisation |
 | `approvalHandler` / `approvalStore` / `approvalNotify` | | Approval gate for destructive tools |
-| `mcpMiddleware` / `mcpAcl` | | Extra apcore middleware / ACL for the MCP executor |
+| `async` / `dynamic` | | Async Task Bridge controls and dynamic tool-list updates |
+
+Network transports (`streamable-http`, `sse`, and embedded HTTP via
+`mountMcp()`) require an `authenticator` plus fail-closed governance: an
+`acl`/`authorizer` and a real `auditSink` on `createApcore()`. The service
+compiles a live Core `BoundEntry` from that governance for the surface.
+`stdio` remains a local single-principal transport. The retired `mcpAcl`,
+`mcpMiddleware`, and `strategy` options are rejected — configure governance on
+`createApcore()` instead.
 
 ### Schema adapters
 
@@ -372,9 +428,12 @@ apcore. TypeScript entries need a loader:
 npx tsx node_modules/.bin/hono-apcore scan ./src/app.ts
 ```
 
-The optional `ap.cli.createProgram()` builds application module commands such
-as `demo ping`, sharing the application's executor, ACL, middleware and approval
-handler. It also adapts CLI `--trace` / `--strategy` calls to the core SDK.
+The optional `ap.cli.createProgram()` builds an embedded CLI program over the
+application's Registry and governed Executor. CLI calls share the Executor's
+authorizer, audit, policy, typed extensions, and approval handler; when the
+host has no approval handler, the service binds a terminal approval bridge
+that honors `--yes` and `--approval-timeout`. With a governed executor
+`--strategy` only accepts `standard`/`governed`.
 
 ### Configuration (`APCORE_*`)
 
@@ -402,7 +461,7 @@ environment and overridable via `settings`:
 | Entry | Contents |
 | --- | --- |
 | `hono-apcore` (Node default) | Core, MCP, CLI, A2A, YAML bindings loaded from disk |
-| `hono-apcore/edge` | Core only: tools, route scanning, context, schema, ACL, config |
+| `hono-apcore/edge` | Core only: tools, route scanning, context, schema (`apcore-kit/core` + `apcore-kit/toolkit/browser`) |
 
 Bundlers honouring the `browser`, `worker`, or `workerd` condition get
 `hono-apcore/edge` from the bare `hono-apcore` specifier automatically. If your
@@ -414,14 +473,15 @@ import { createApcore, defineTool } from 'hono-apcore/edge';
 ```
 
 The edge entry deliberately excludes the optional MCP, CLI, and A2A surfaces,
-file-backed YAML bindings, and the Node-only `Config` / `registerSysModules`
-re-exports. The Node entry still re-exports all of them for backward
-compatibility. Import peer symbols from their own packages:
+file-backed YAML bindings, and the Node-only `ACL` / `ACLAuthorizer` / `Config`
+/ `registerSysModules` re-exports. The Node entry re-exports `ACL`,
+`ACLAuthorizer`, `Config`, and `registerSysModules`. Import other symbols from
+their Kit subpaths:
 
 ```ts
-import { JWTAuthenticator, getCurrentIdentity } from 'apcore-mcp';
-import { createCli } from 'apcore-cli';
-import { A2AClient } from 'apcore-a2a';
+import { JWTAuthenticator, getCurrentIdentity } from 'apcore-kit/mcp';
+import { createCli } from 'apcore-kit/cli/embedded';
+import { A2AClient } from 'apcore-kit/a2a';
 ```
 
 Surface subpaths are also available: `hono-apcore/mcp`, `hono-apcore/cli`, and
@@ -431,10 +491,10 @@ CI bundles both `dist/edge.js` and a consumer importing `hono-apcore` with
 browser conditions, and fails if the entry chunk or any lazy chunk reaches
 `node:http` / `node:https` or an optional apcore peer.
 
-The edge entry's own chunk has no `node:*` imports. `apcore-js` still emits
-lazy chunks for its Node-only registry discovery methods (`node:fs`,
-`node:path`); those are never loaded unless you call `Registry.discover()` or
-set `extensionsDir`.
+The edge bundle has no `node:*` imports and only reaches `apcore-kit/core` plus
+`apcore-kit/toolkit/browser`. Extension discovery (`ApcoreRegistry.discover()`
+/ `extensionsDir`) lazily loads `apcore-kit/toolkit` in Node and is never
+reached by the edge entry.
 
 ## Examples
 
@@ -466,6 +526,7 @@ cd examples/demo && pnpm install && pnpm dev
 | `pnpm test` | Run the test suite (vitest) |
 | `pnpm test:coverage` | Tests with coverage (90% thresholds) |
 | `pnpm typecheck` | Type-check without emitting |
+| `pnpm check:edge` | Bundle the edge entry and reject Node-only or optional-peer leaks |
 | `pnpm lint` | Lint source and tests |
 
 ## License

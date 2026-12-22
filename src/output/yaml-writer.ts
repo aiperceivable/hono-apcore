@@ -1,6 +1,6 @@
 import * as yaml from 'js-yaml';
-import { annotationsToDict } from 'apcore-toolkit/browser';
-import type { ScannedModule } from 'apcore-toolkit/browser';
+import { annotationsToDict } from 'apcore-kit/toolkit/browser';
+import type { ScannedModule } from 'apcore-kit/toolkit/browser';
 
 /** One entry of the `bindings:` list in a bindings YAML file. */
 export interface BindingRecord {

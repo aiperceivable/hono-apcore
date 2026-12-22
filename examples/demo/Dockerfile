@@ -3,7 +3,7 @@
 #   docker compose up --build                                          (from examples/demo/)
 #   docker build -t hono-apcore-demo -f examples/demo/Dockerfile ..     (from the repo root)
 
-FROM node:20-alpine
+FROM node:26-alpine
 
 RUN corepack enable && corepack prepare pnpm@latest --activate
 

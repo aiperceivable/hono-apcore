@@ -103,24 +103,20 @@ export {
 } from './constants.js';
 
 // ---------------------------------------------------------------------------
-// apcore-js re-exports
+// apcore-kit/core re-exports
 //
-// The core SDK is a hard dependency, so these are always importable straight
-// from `hono-apcore`. The MCP, CLI, and A2A packages are *optional* peers and
-// are deliberately not re-exported — importing them eagerly would pull
-// `node:http` into edge builds. Import those symbols from `apcore-mcp`,
-// `apcore-cli`, and `apcore-a2a` directly.
+// Core is shared with `apcore-kit`, so these are always importable straight
+// from `hono-apcore`. Optional Kit surfaces are deliberately lazy — importing
+// them eagerly would pull `node:http` into edge builds. Import surface symbols
+// from `apcore-kit/mcp`, `apcore-kit/cli`, and `apcore-kit/a2a` directly.
 // ---------------------------------------------------------------------------
 export {
   Registry,
   Executor,
   Context as ApcoreRequestContext,
   createIdentity,
-  ACL,
-  Config,
   FunctionModule,
   TraceContext,
-  registerSysModules,
   ACLDeniedError,
   ModuleError,
   ModuleNotFoundError,
@@ -129,10 +125,16 @@ export {
   ErrorCodes,
   DEFAULT_ANNOTATIONS,
   VERSION as APCORE_VERSION,
-} from 'apcore-js';
+} from 'apcore-kit/core';
 
 // ---------------------------------------------------------------------------
-// apcore-toolkit re-exports (scanning and serialisation helpers)
+// apcore-kit/config & apcore-kit/ops re-exports (Node entry only)
+// ---------------------------------------------------------------------------
+export { ACL, ACLAuthorizer, Config } from 'apcore-kit/config';
+export { registerSysModules } from 'apcore-kit/ops';
+
+// ---------------------------------------------------------------------------
+// apcore-kit/toolkit/browser re-exports (scanning and serialisation helpers)
 // ---------------------------------------------------------------------------
 export {
   BaseScanner,
@@ -149,8 +151,8 @@ export {
   extractPathParamNames,
   substitutePathParams,
   SCANNER_VERB_MAP,
-} from 'apcore-toolkit/browser';
-export type { ScannedModule } from 'apcore-toolkit/browser';
+} from 'apcore-kit/toolkit/browser';
+export type { ScannedModule } from 'apcore-kit/toolkit/browser';
 
 // The full toolkit entry adds four pure helpers that the browser subset does
 // not expose yet. They stay in the Node entry so the edge entry never loads
@@ -160,14 +162,14 @@ export {
   deduplicateIds,
   formatModule,
   formatModules,
-} from 'apcore-toolkit';
+} from 'apcore-kit/toolkit';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-// `Identity` is a type-only export upstream — apcore-js exposes the class
+// `Identity` is a type-only export upstream — apcore-kit/core exposes the class
 // through `createIdentity()`, not as a constructor.
-export type { Identity } from 'apcore-js';
+export type { Identity } from 'apcore-kit/core';
 
 export type {
   // Upstream

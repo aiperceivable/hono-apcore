@@ -44,7 +44,7 @@ inputSchema: Type.Object({
 });
 ```
 
-TypeBox is the recommended dialect — apcore-js already depends on it, and the
+TypeBox is the recommended dialect — `apcore-js` already depends on it, and the
 mapping is lossless.
 
 ## Zod

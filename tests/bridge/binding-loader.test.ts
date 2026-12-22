@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Registry } from 'apcore-js';
+import { Registry } from 'apcore-kit/core';
 import { ApBindingLoader, resolverFromObjects } from '../../src/bridge/binding-loader.js';
 import { ApcoreRegistry } from '../../src/core/registry.js';
 

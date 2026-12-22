@@ -1,3 +1,4 @@
+import { ACLAuthorizer, compileExecutorSettings } from 'apcore-kit/config';
 import { HonoApcore as HonoApcoreCore } from './apcore.js';
 import { ApcoreMcpService } from '../mcp/apcore-mcp.service.js';
 import { ApcoreCliService } from '../cli/apcore-cli.service.js';
@@ -17,13 +18,44 @@ import type { HonoApcoreOptions, MountMcpOptions } from '../types.js';
  * disk. The edge entry exposes the same core behaviour without these
  * Node-only dependencies.
  */
+/**
+ * Translate Node-only Kit config/ACL inputs into the portable core options:
+ * wrap a Kit `ACL` in `ACLAuthorizer` and compile Executor settings from the
+ * Config Bus when the host did not pass explicit Executor settings.
+ */
+function normalizeNodeOptions(options: HonoApcoreOptions): HonoApcoreOptions {
+  let executorOptions = options.executorOptions;
+  const config = options.config as unknown as
+    | { get?: (key: string) => unknown }
+    | undefined;
+  if (
+    config &&
+    typeof config.get === 'function' &&
+    executorOptions?.settings === undefined &&
+    executorOptions?.settingsProvider === undefined
+  ) {
+    executorOptions = {
+      ...executorOptions,
+      // Governed calls capture a fresh settings snapshot from the Config Bus.
+      settingsProvider: () => compileExecutorSettings(config as never),
+    };
+  }
+  const authorizer =
+    options.authorizer ?? (options.acl ? new ACLAuthorizer(options.acl) : undefined);
+  return {
+    ...options,
+    ...(executorOptions !== options.executorOptions ? { executorOptions } : {}),
+    ...(authorizer !== undefined ? { authorizer } : {}),
+  };
+}
+
 export class HonoApcore extends HonoApcoreCore {
   private readonly _mcp: ApcoreMcpService | null;
   private readonly _cli: ApcoreCliService | null;
   private readonly _a2a: ApcoreA2aService | null;
 
   constructor(options: HonoApcoreOptions = {}) {
-    super(options);
+    super(normalizeNodeOptions(options));
 
     this._mcp = options.mcp
       ? new ApcoreMcpService(this.registry, this.executor, {

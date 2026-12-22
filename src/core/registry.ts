@@ -1,6 +1,6 @@
-import type { ModuleDescriptor, Registry } from 'apcore-js';
-import { createScannedModule, moduleToDict, modulesToDicts } from 'apcore-toolkit/browser';
-import type { ScannedModule } from 'apcore-toolkit/browser';
+import type { ModuleDescriptor, Registry } from 'apcore-kit/core';
+import { createScannedModule, moduleToDict, modulesToDicts } from 'apcore-kit/toolkit/browser';
+import type { ScannedModule } from 'apcore-kit/toolkit/browser';
 import type {
   ApToolDefinition,
   RegisterMethodOptions,
@@ -47,7 +47,7 @@ function getAllMethodNames(instance: object): string[] {
 }
 
 /**
- * Thin wrapper around the upstream apcore-js `Registry`.
+ * Thin wrapper around the upstream Core `Registry`.
  *
  * Delegates the core operations and adds the registration conveniences a
  * Hono app wants: registering a {@link ApToolDefinition}, a single method of
@@ -60,7 +60,7 @@ export class ApcoreRegistry {
   // Raw access
   // -------------------------------------------------------------------------
 
-  /** The underlying apcore-js `Registry`. */
+  /** The underlying Core `Registry`. */
   get raw(): Registry {
     return this.registry;
   }
@@ -97,8 +97,46 @@ export class ApcoreRegistry {
     this.registry.on(event, callback);
   }
 
-  discover(): Promise<number> {
-    return this.registry.discover();
+  /**
+   * Discover extension modules from one or more filesystem roots and register
+   * them in this registry.
+   *
+   * Uses `apcore-kit/toolkit`'s bounded filesystem discoverer. The toolkit
+   * module is loaded lazily so the edge bundle never pulls in Node-only
+   * filesystem code.
+   */
+  async discover(options: {
+    roots?: readonly (string | { readonly root: string; readonly namespace?: string })[];
+    config?: unknown;
+    maxDepth?: number;
+    maxFiles?: number;
+    followSymlinks?: boolean;
+    ignorePatterns?: readonly string[];
+  } = {}): Promise<number> {
+    const toolkitSpecifier = ['apcore-kit', 'toolkit'].join('/');
+    const toolkit = (await import(toolkitSpecifier)) as {
+      createDiscoveryRegistry: (
+        roots: readonly (string | { readonly root: string; readonly namespace?: string })[] | undefined,
+        options?: Record<string, unknown>,
+      ) => Promise<Registry>;
+    };
+    const roots = options.roots ?? (options.config == null ? ['extensions'] : undefined);
+    const discoveryOptions: Record<string, unknown> = {};
+    if (options.config != null) discoveryOptions['config'] = options.config;
+    if (options.maxDepth !== undefined) discoveryOptions['maxDepth'] = options.maxDepth;
+    if (options.maxFiles !== undefined) discoveryOptions['maxFiles'] = options.maxFiles;
+    if (options.followSymlinks !== undefined) discoveryOptions['followSymlinks'] = options.followSymlinks;
+    if (options.ignorePatterns !== undefined) discoveryOptions['ignorePatterns'] = options.ignorePatterns;
+
+    const discovered = await toolkit.createDiscoveryRegistry(roots, discoveryOptions);
+    let registered = 0;
+    for (const [moduleId, module] of discovered.iter({ includeHidden: true })) {
+      if (this.registry.has(moduleId)) continue;
+      const definition = discovered.getDefinition(moduleId);
+      await this.registry.register(moduleId, module, definition?.version, definition?.metadata ?? null);
+      registered++;
+    }
+    return registered;
   }
 
   get count(): number {
@@ -106,7 +144,7 @@ export class ApcoreRegistry {
   }
 
   // -------------------------------------------------------------------------
-  // Serialisation helpers (via apcore-toolkit)
+  // Serialisation helpers (via apcore-kit/toolkit/browser)
   // -------------------------------------------------------------------------
 
   /**
@@ -137,7 +175,7 @@ export class ApcoreRegistry {
 
   /**
    * Serialise one registered module to a snake_case dictionary via
-   * apcore-toolkit's `moduleToDict()`. Returns `null` when not found.
+   * `apcore-kit/toolkit/browser`'s `moduleToDict()`. Returns `null` when not found.
    */
   toDict(moduleId: string): Record<string, unknown> | null {
     const scanned = this.toScannedModule(moduleId);

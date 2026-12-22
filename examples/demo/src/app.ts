@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
-import { ACL, Config, registerSysModules } from 'apcore-js';
-import { JWTAuthenticator } from 'apcore-mcp';
+import { ACL, Config } from 'apcore-kit/config';
+import { InMemoryApprovalHandler, InMemoryAuditSink } from 'apcore-kit/core';
+import { JWTAuthenticator } from 'apcore-kit/mcp';
+import { registerSysModules } from 'apcore-kit/ops';
 import { apcore, createApcore } from 'hono-apcore';
 import { todoRoutes } from './todo/todo.routes.js';
 import { todoTools } from './todo/todo.tools.js';
@@ -11,18 +13,31 @@ import { weatherRoutes } from './weather/weather.routes.js';
 // reads acl.root from it. Both return null when the file is absent, which
 // means "no enforcement".
 const config = Config.discover();
-const acl = ACL.discover(config) ?? undefined;
-if (acl) {
+const discoveredAcl = ACL.discover(config);
+const acl = discoveredAcl ?? new ACL([], 'allow');
+if (discoveredAcl) {
   console.log('[ACL] Loaded from apcore.yaml acl.root (default_effect=deny)');
+} else {
+  console.log('[ACL] No acl.yaml found — running with a permissive demo ACL');
 }
 
-// --- JWT (optional) --------------------------------------------------------
-const jwtSecret = process.env.JWT_SECRET;
-const authenticator = jwtSecret ? new JWTAuthenticator({ secret: jwtSecret }) : undefined;
+// --- JWT (required for network MCP) ----------------------------------------
+// Remote MCP requires transport-verified identity. Set JWT_SECRET in
+// production; the fallback keeps the local demo runnable out of the box.
+const jwtSecret = process.env.JWT_SECRET ?? 'hono-apcore-demo-secret';
+if (!process.env.JWT_SECRET) {
+  console.log('[JWT] JWT_SECRET not set — using the demo-only fallback secret');
+}
+const authenticator = new JWTAuthenticator({ key: jwtSecret });
 
 // --- apcore instance -------------------------------------------------------
 export const ap = createApcore({
+  config,
   acl,
+  auditSink: new InMemoryAuditSink(),
+  // The demo auto-approves destructive tool approval; replace with a real
+  // human-in-the-loop ApprovalHandler in production.
+  approvalHandler: new InMemoryApprovalHandler('approved'),
   // Hand-written tools: full schemas, explicit annotations, ACL-friendly ids.
   tools: todoTools,
   // Route scanning: everything else becomes a tool with no code changes.
@@ -63,5 +78,5 @@ app.get('/', (c) =>
  */
 export async function initApcore(): Promise<void> {
   await ap.init(app);
-  registerSysModules(ap.registry.raw, ap.executor.raw, config);
+  await registerSysModules(ap.registry.raw, { config });
 }

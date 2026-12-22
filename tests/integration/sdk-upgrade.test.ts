@@ -7,14 +7,16 @@ import type { RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import {
-  AlwaysDenyHandler,
   CancelToken,
-  Config,
   Context,
   ExecutionPolicy,
+  InMemoryApprovalHandler,
+  InMemoryAuditSink,
   Registry,
-} from 'apcore-js';
-import { createScannedModule } from 'apcore-toolkit';
+  createIdentity,
+} from 'apcore-kit/core';
+import { ACL, Config } from 'apcore-kit/config';
+import { createScannedModule } from 'apcore-kit/toolkit/browser';
 import { createApcore } from '../../src/core/apcore.node.js';
 import { ApcoreRegistry } from '../../src/core/registry.js';
 import { ApBindingLoader } from '../../src/bridge/binding-loader.js';
@@ -23,9 +25,18 @@ import { Hono } from 'hono';
 
 describe('SDK upgrade integration', () => {
   it('discovers and executes a registered tool through the real A2A HTTP app', async () => {
+    const auth = {
+      authenticate: (headers: Record<string, string>) =>
+        headers.authorization === 'Bearer fixture' ? createIdentity('reviewer', 'user') : null,
+      securitySchemes: () => ({ bearer: { type: 'http', scheme: 'bearer' } }),
+    };
     const ap = createApcore({
+      acl: new ACL([
+        { callers: ['*'], targets: ['demo.echo'], effect: 'allow', description: 'Echo skill' },
+      ], 'deny'),
+      auditSink: new InMemoryAuditSink(),
       tools: [{ id: 'demo.echo', description: 'Echo', handler: (inputs) => ({ echoed: inputs }) }],
-      a2a: { name: 'hono-upgrade', sysModules: false, metrics: false },
+      a2a: { name: 'hono-upgrade', sysModules: false, metrics: false, auth },
     });
     await ap.init();
     const app = await ap.a2a!.asyncServe();
@@ -37,21 +48,28 @@ describe('SDK upgrade integration', () => {
       const card = await fetch(`${url}/.well-known/agent-card.json`);
       expect(await card.json()).toMatchObject({ name: 'hono-upgrade', skills: [{ id: 'demo.echo' }] });
       const response = await fetch(url, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'A2A-Version': '1.0',
+          authorization: 'Bearer fixture',
+        },
         signal: AbortSignal.timeout(3_000),
         body: JSON.stringify({
-          jsonrpc: '2.0', id: 'upgrade', method: 'message/send',
+          jsonrpc: '2.0', id: 'upgrade', method: 'SendMessage',
           params: { message: {
-            messageId: 'upgrade-message', role: 'user',
-            parts: [{ kind: 'text', text: '{"value":42}' }],
+            messageId: 'upgrade-message', role: 'ROLE_USER',
+            parts: [{ data: { value: 42 } }],
             metadata: { skillId: 'demo.echo' },
           } },
         }),
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ result: {
-        status: { state: 'completed' },
-        artifacts: [{ parts: [{ kind: 'data', data: { echoed: { value: 42 } } }] }],
+        task: {
+          status: { state: expect.stringMatching(/COMPLETED/) },
+          artifacts: [{ parts: [{ data: { echoed: { value: 42 } } }] }],
+        },
       } });
     } finally {
       server.closeAllConnections();
@@ -116,8 +134,7 @@ describe('SDK upgrade integration', () => {
     const handler = vi.fn(() => ({ ok: true }));
     const ap = createApcore({
       executorOptions: {
-        strategy: 'performance',
-        approvalHandler: new AlwaysDenyHandler(),
+        approvalHandler: new InMemoryApprovalHandler('rejected'),
         policy: new ExecutionPolicy([], { strict: true }),
       },
       tools: [{
@@ -133,16 +150,17 @@ describe('SDK upgrade integration', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it('honors SDK pipeline configuration', async () => {
-    const ap = createApcore({
-      config: new Config({ pipeline: { remove: ['middleware_after'] } }),
-      tools: [{ id: 'demo.limited', description: 'Limited', handler: () => ({}),
-        inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
-      }],
-    });
-    await ap.init();
-    expect(ap.executor.raw.currentStrategy.steps.map((step) => step.name))
-      .not.toContain('middleware_after');
+  it.each([
+    { pipeline: { remove: ['middleware_after'] } },
+    { middleware: [] },
+    { middleware: null },
+    { mcp: { pipeline: {} } },
+    { mcp: { middleware: null } },
+  ])('rejects retired pipeline/middleware configuration with CONFIG_INVALID: %j', async (data) => {
+    expect(() => createApcore({
+      config: new Config(data as Record<string, unknown>),
+      tools: [{ id: 'demo.limited', description: 'Limited', handler: () => ({}) }],
+    })).toThrow(expect.objectContaining({ code: 'CONFIG_INVALID' }));
   });
 
   it('discovers extensions from configured SDK roots during init', async () => {
@@ -152,7 +170,7 @@ describe('SDK upgrade integration', () => {
       const leaf = join(extensions, 'executor', 'svc');
       await mkdir(leaf, { recursive: true });
       await writeFile(join(root, 'package.json'), '{"type":"module"}');
-      await writeFile(join(leaf, 'probe.js'), `export const Probe = {
+      await writeFile(join(leaf, 'probe.js'), `export default {
         inputSchema: {type: 'object'}, outputSchema: {type: 'object'},
         description: 'Probe', execute: () => ({ok: true}),
       };`);

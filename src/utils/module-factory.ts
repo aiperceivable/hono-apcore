@@ -1,12 +1,14 @@
-import { FunctionModule, DEFAULT_ANNOTATIONS, jsonSchemaToTypeBox } from 'apcore-js';
-import type { ModuleAnnotations, ModuleExample } from 'apcore-js';
-import type { DisplayMetadata, ScannedModule, SurfaceDisplay } from 'apcore-toolkit';
+import { FunctionModule, DEFAULT_ANNOTATIONS } from 'apcore-kit/core';
+import type { ModuleAnnotations, ModuleExample } from 'apcore-kit/core';
+import type { TSchema } from '@sinclair/typebox';
+import type { ScannedModule } from 'apcore-kit/toolkit/browser';
+import type { DisplayMetadata, SurfaceDisplay } from 'apcore-kit/toolkit';
 import type { ApToolAnnotations } from '../types.js';
 
 /**
  * Execute-function signature for Hono-bound modules.
  *
- * Unlike apcore-toolkit's `RegistryWriter` — which resolves a `target` string
+ * Unlike `apcore-kit/toolkit`'s `RegistryWriter` — which resolves a `target` string
  * via dynamic import — a Hono integration already holds the closure, so the
  * bound function is passed in directly.
  */
@@ -29,7 +31,7 @@ export function normalizeResult(raw: unknown): Record<string, unknown> {
 
 /**
  * Widen partial {@link ApToolAnnotations} (all-optional booleans) into a full
- * `ModuleAnnotations` by spreading over apcore-js's `DEFAULT_ANNOTATIONS`.
+ * `ModuleAnnotations` by spreading over Core's `DEFAULT_ANNOTATIONS`.
  *
  * Returns `null` when the input is nullish.
  */
@@ -98,7 +100,7 @@ function resolveDisplay(mod: ScannedModule): DisplayMetadata {
 
 /**
  * Convert a toolkit {@link ScannedModule} plus a pre-bound execute function
- * into an apcore-js `FunctionModule` ready for registry registration.
+ * into a Core `FunctionModule` ready for registry registration.
  */
 export function scannedModuleToFunctionModule(
   mod: ScannedModule,
@@ -118,8 +120,12 @@ export function scannedModuleToFunctionModule(
   return new FunctionModule({
     execute,
     moduleId: mod.moduleId,
-    inputSchema: jsonSchemaToTypeBox(mod.inputSchema),
-    outputSchema: jsonSchemaToTypeBox(mod.outputSchema),
+    // Core accepts plain JSON Schema and converts it to TypeBox at validation
+    // time (governed `validateAgainstSchema`). Keeping the authored JSON
+    // Schema intact also lets MCP/OpenAI converters and the shared strict
+    // validator see the original schema rather than a lossy TypeBox lowering.
+    inputSchema: mod.inputSchema as unknown as TSchema,
+    outputSchema: mod.outputSchema as unknown as TSchema,
     description: mod.description,
     documentation: mod.documentation,
     tags: mod.tags.length > 0 ? [...mod.tags] : null,

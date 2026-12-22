@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
-import { ACL, ACLDeniedError } from 'apcore-js';
+import { ACL } from 'apcore-kit/config';
+import { ACLDeniedError } from 'apcore-kit/core';
 import { HonoApcore, createApcore } from '../../src/core/apcore.node.js';
 import { defineTool } from '../../src/tools/define-tool.js';
 
@@ -15,13 +16,17 @@ const asyncServe = vi.fn(async (..._args: unknown[]) => ({
 const toOpenaiTools = vi.fn((..._args: unknown[]) => [{ type: 'function' }]);
 const a2aServe = vi.fn((..._args: unknown[]) => undefined);
 
-vi.mock('apcore-mcp', () => ({
+vi.mock('apcore-kit/mcp', () => ({
   serve: (...args: unknown[]) => serve(...args),
   asyncServe: (...args: unknown[]) => asyncServe(...args),
   toOpenaiTools: (...args: unknown[]) => toOpenaiTools(...args),
 }));
 
-vi.mock('apcore-a2a', () => ({
+vi.mock('apcore-kit/mcp/openai', () => ({
+  toOpenaiTools: (...args: unknown[]) => toOpenaiTools(...args),
+}));
+
+vi.mock('apcore-kit/a2a', () => ({
   serve: (...args: unknown[]) => a2aServe(...args),
   asyncServe: vi.fn(async () => ({})),
 }));

@@ -1,7 +1,8 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
-import { ACL, ACLDeniedError } from 'apcore-js';
+import { ACL } from 'apcore-kit/config';
+import { ACLDeniedError, InMemoryApprovalHandler } from 'apcore-kit/core';
 import { apcore, createApcore, getApcore, getApcoreContext } from 'hono-apcore';
 import type { Context as HonoContext } from 'hono';
 import { orderTools } from './orders.js';
@@ -11,7 +12,12 @@ import { orderTools } from './orders.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const acl = ACL.load(join(here, 'acl.yaml'));
 
-export const ap = createApcore({ acl, tools: orderTools });
+export const ap = createApcore({
+  acl,
+  // Governed 0.35 defaults gate destructive modules behind approval.
+  approvalHandler: new InMemoryApprovalHandler('approved'),
+  tools: orderTools,
+});
 
 /**
  * Route handlers call the module through the Executor rather than calling the

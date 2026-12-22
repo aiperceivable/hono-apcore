@@ -73,6 +73,7 @@ const EXPECTED_EXPORTS = [
   'ApcoreRequestContext',
   'createIdentity',
   'ACL',
+  'ACLAuthorizer',
   'Config',
   'FunctionModule',
   'TraceContext',

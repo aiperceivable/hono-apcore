@@ -7,34 +7,37 @@ to AI clients over MCP, to humans over a CLI, and to other agents over A2A.
 ## Architecture
 
 ```
-                        ┌──────────────────────────────────────┐
-   defineTool()         │            HonoApcore                │
-   defineToolset()  ───▶│                                      │
-                        │   ApcoreRegistry  ──▶  Registry      │   apcore-js
-   HonoRouteScanner ───▶│   ApcoreExecutor  ──▶  Executor      │
-   (app.routes)         │                        │  ACL        │
-                        │                        │  middleware │
-   ApBindingLoader  ───▶│                        │  approval   │
-   (bindings.yaml)      └────────────┬───────────┴─────────────┘
+                        ┌──────────────────────────────────────────────┐
+   defineTool()         │            HonoApcore                        │
+   defineToolset()  ───▶│                                              │
+                        │  ApcoreRegistry ──▶ Registry (apcore-kit/core)│
+   HonoRouteScanner ───▶│  ApcoreExecutor ──▶ Executor (governed 11-step)│
+   (app.routes)         │                     └─ Authorizer / ACL       │
+                        │                     └─ AuditSink              │
+   ApBindingLoader  ───▶│                     └─ ApprovalHandler        │
+   (bindings.yaml)      └───────────┬──────────────────────────────────┘
                                      │
               ┌──────────────────────┼──────────────────────┐
               ▼                      ▼                      ▼
       ApcoreMcpService        ApcoreCliService       ApcoreA2aService
-        (apcore-mcp)            (apcore-cli)            (apcore-a2a)
+     (apcore-kit/mcp)     (apcore-kit/cli/embedded) (apcore-kit/a2a)
               │
        mountMcp(app) ──▶  /mcp  /explorer  /health  on the Hono app itself
 ```
 
-Three things feed the registry, one Executor governs every call, and the
-surfaces are read-only consumers of what is registered.
+Three things feed the registry, one governed Executor evaluates every call, and
+the surfaces are read-only consumers of what is registered. Network surfaces
+(MCP over HTTP/SSE and A2A) compile a live Core `BoundEntry` from the app's
+authorizer, audit sink, approval handler, and typed extensions.
 
 ## The pieces
 
 | Module | Responsibility |
 | --- | --- |
-| `core/apcore.ts` | `HonoApcore` — construction, `init()`, surface wiring |
-| `core/registry.ts` | `ApcoreRegistry` — registration and serialisation over the apcore `Registry` |
-| `core/executor.ts` | `ApcoreExecutor` — `call()`, `stream()`, `validate()`, `callWithTrace()`, step middleware |
+| `core/apcore.ts` | `HonoApcore` (portable core) — construction, `init()`, governance options, lifecycle hooks |
+| `core/apcore.node.ts` | Node entry — ACL authorizer conversion, Config settings, MCP/CLI/A2A, disk bindings |
+| `core/registry.ts` | `ApcoreRegistry` — registration, serialisation, bounded extension discovery |
+| `core/executor.ts` | `ApcoreExecutor` — `call()`, `stream()`, `validate()`, `callWithTrace()`, `BoundEntry` compilation |
 | `core/middleware.ts` | The `apcore()` Hono middleware and its accessors |
 | `tools/define-tool.ts` | `defineTool` / `defineToolset` and the conversion to `ScannedModule` |
 | `scanners/hono-route-scanner.ts` | Route table → modules that replay through `app.request()` |
@@ -48,29 +51,38 @@ surfaces are read-only consumers of what is registered.
 
 ## Dependencies
 
-**Hard** — always loaded:
+**Required peers:**
 
-- `apcore-js` — `Registry`, `Executor`, `Context`, `ACL`, `FunctionModule`, errors
-- `apcore-toolkit` — `BaseScanner`, `ScannedModule`, formatting, HTTP-verb mapping
-- `js-yaml` — bindings parsing
-- `hono` (peer) — types only in the library; the app supplies the runtime
+- `apcore-js` (`^0.35.0`) — Core runtime shared with `apcore-kit`
+- `apcore-kit` (`^0.3.0`) — unified Kit: `core`, `config`, `ops`, `toolkit`,
+  and the `mcp`/`mcp/openai`/`cli`/`a2a` surfaces
+- `hono` (`>=5.0.0`) — types only in the library; the app supplies the runtime
 
-**Optional peers** — loaded lazily, only when the matching surface is used:
+**Regular dependency:**
 
-- `apcore-mcp` + `@modelcontextprotocol/sdk` — the MCP server and Tool Explorer
+- `js-yaml` — bindings parsing and YAML output
+
+**Optional peers (Option B)** — loaded lazily, only when the matching surface
+is used:
+
+- MCP: `@modelcontextprotocol/sdk`, `@modelcontextprotocol/node`,
+  `@modelcontextprotocol/server`, `express`, `ajv`, `jsonwebtoken`,
+  `mcp-embedded-ui`, plus `js-yaml`
+- A2A: `@a2a-js/sdk`, `express`, `jsonwebtoken`, plus `js-yaml`
+- CLI: `commander`, `ajv`, `@sinclair/typebox`, `string-width`,
+  `wrap-ansi`, plus `js-yaml`
 - `@hono/node-server` — `mountMcp()` needs its `HttpBindings`
-- `apcore-cli` — the CLI surface
-- `apcore-a2a` — the A2A surface
-- `@sinclair/typebox`, `zod` — schema dialects (detected structurally; never imported)
+- `@sinclair/typebox`, `zod` — schema dialects (detected structurally; never
+  imported by the schema adapters)
 
-That split is deliberate. `apcore-mcp` reaches for `node:http`, so a static
+That split is deliberate. `apcore-kit/mcp` reaches for `node:http`, so a static
 import would break a Workers, Deno, or Bun build of an app that never touches
 the MCP surface. The package ships two entries: the Node entry in
 `src/index.ts` keeps the optional surfaces behind `await import(...)` inside a
 service method, and the edge entry in `src/edge.ts` omits them entirely. The
 `browser`, `worker`, and `workerd` export conditions select the edge entry;
-CI bundles both entries with esbuild and fails on `node:http` or optional-peer
-leaks.
+CI bundles both entries with esbuild and fails on `node:http`, `node:*`, or
+optional-surface leaks.
 
 ## Lifecycle
 
@@ -87,7 +99,8 @@ serve({ fetch: app.fetch, port: 3000 });           // 5. listen
 
 `init()` runs, in order:
 
-1. `Registry.discover()` when `extensionsDir` is set
+1. bounded extension discovery when `extensionsDir` or `config.extensions.root` /
+   `extensions.roots` is set
 2. `options.tools` registered
 3. `options.bindings` loaded
 4. the app's routes scanned, if an app was passed
@@ -109,7 +122,8 @@ registering twice — and `ready()` awaits an in-flight one. With
 
 ## SDK compatibility
 
-The current integration targets apcore-js 0.32.3, toolkit 0.14.1, MCP 0.23.5,
-CLI 0.12.7 and A2A 0.8.5 on Node.js 20+. See the
-[upgrade assessment](../sdk-upgrade.md) for behavior changes, migration rules,
+The current integration targets **apcore-js 0.35.0** and **apcore-kit 0.3.0**
+on Node.js 22.12+ and Hono 5.0.3. The split packages `apcore-toolkit`,
+`apcore-mcp`, `apcore-cli`, and `apcore-a2a` are retired. See the
+[upgrade notes](../sdk-upgrade.md) for behavior changes, migration rules,
 and the division between upstream behavior and Hono adapter responsibilities.

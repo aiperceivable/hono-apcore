@@ -1,5 +1,5 @@
 import * as yaml from 'js-yaml';
-import { parseBindingDocument } from 'apcore-toolkit/browser';
+import { parseBindingDocument } from 'apcore-kit/toolkit/browser';
 import type { ApcoreRegistry } from '../core/registry.js';
 import {
   EMPTY_OBJECT_SCHEMA,
@@ -45,7 +45,7 @@ export function resolverFromObjects(objects: Record<string, object>): TargetReso
  * Registers apcore modules declared in a YAML bindings file — the zero-code
  * path for exposing existing functions as AI tools.
  *
- * Uses apcore-toolkit's `createScannedModule()` to build the standard
+ * Uses `apcore-kit/toolkit/browser`'s `parseBindingDocument()` to build the standard
  * intermediate, then hands it to {@link ApcoreRegistry.registerScanned}.
  */
 export class ApBindingLoader {
@@ -80,6 +80,7 @@ export class ApBindingLoader {
 
       const scanned = {
         ...binding,
+        description: binding.description || binding.moduleId,
         inputSchema: Object.keys(binding.inputSchema).length
           ? binding.inputSchema : { ...EMPTY_OBJECT_SCHEMA },
         outputSchema: Object.keys(binding.outputSchema).length

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
-const optionalPeer = /\/apcore-(?:mcp|cli|a2a)(?:@|\/)/;
+const optionalPeer = /(?:\/apcore-(?:mcp|cli|a2a)(?:@|\/)|\/apcore-kit\/dist\/(?:mcp|cli|a2a|config|ops|runtime|app|packs)\/|\/apcore-kit\/dist\/toolkit\/index(?:\.node)?\.js)/;
 const optionalPeerSpecifier = /^apcore-(?:mcp|cli|a2a)(?:\/|$)/;
 const nodeHttp = /^node:https?(?:\/|$)/;
 const nodeBuiltin = /^node:/;
@@ -56,10 +56,14 @@ async function bundle(label, options) {
   const outputs = Object.entries(result.metafile.outputs);
   const entry = outputs.find(([, meta]) => meta.entryPoint);
   const problems = [];
+  const entryFile = entry?.[0];
 
   for (const [file, meta] of outputs) {
     for (const imported of meta.imports ?? []) {
       if (nodeHttp.test(imported.path)) {
+        problems.push(`${relative(root, file)} imports ${imported.path} (${imported.kind})`);
+      } else if (nodeBuiltin.test(imported.path) &&
+        (file !== entryFile || !allowNodeBuiltinsInEntry)) {
         problems.push(`${relative(root, file)} imports ${imported.path} (${imported.kind})`);
       }
     }
@@ -69,10 +73,11 @@ async function bundle(label, options) {
   const peerInput = inputs.find((file) => optionalPeer.test(file));
   if (peerInput) problems.push(`optional peer is bundled: ${relative(root, peerInput)}`);
 
-  if (!inputs.some((file) => file.endsWith('dist/edge.js'))) {
+  const edgeEntry = resolve(root, 'dist/edge.js');
+  if (!inputs.some((file) => resolve(file) === edgeEntry)) {
     problems.push('package root did not resolve to dist/edge.js');
   }
-  const nodeEntry = inputs.find((file) => file.endsWith('dist/index.js'));
+  const nodeEntry = inputs.find((file) => resolve(file) === resolve(root, 'dist/index.js'));
   if (nodeEntry) problems.push(`Node entry is bundled: ${relative(root, nodeEntry)}`);
 
   if (!entry) {

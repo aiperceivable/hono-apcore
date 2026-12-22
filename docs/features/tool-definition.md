@@ -122,7 +122,7 @@ defineTool({
 ```
 
 It is merged into the input schema's property descriptions with
-apcore-toolkit's `enrichSchemaDescriptions()`.
+`apcore-kit/toolkit/browser`'s `enrichSchemaDescriptions()`.
 
 ## `defineToolset()`
 

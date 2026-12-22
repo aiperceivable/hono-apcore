@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Executor, Registry } from 'apcore-js';
+import { BoundEntry, Executor, InMemoryAuditSink, Registry } from 'apcore-kit/core';
+import { ACL, ACLAuthorizer } from 'apcore-kit/config';
 import { ApcoreExecutor } from '../../src/core/executor.js';
 import { ApcoreRegistry } from '../../src/core/registry.js';
 import { ApcoreMcpService } from '../../src/mcp/apcore-mcp.service.js';
@@ -12,13 +13,19 @@ const asyncServe = vi.fn(async (..._args: unknown[]) => ({
 }));
 const toOpenaiTools = vi.fn((..._args: unknown[]) => [{ type: 'function' }]);
 
-vi.mock('apcore-mcp', () => ({
+vi.mock('apcore-kit/mcp', () => ({
   serve: (...args: unknown[]) => serve(...args),
   asyncServe: (...args: unknown[]) => asyncServe(...args),
+}));
+
+vi.mock('apcore-kit/mcp/openai', () => ({
   toOpenaiTools: (...args: unknown[]) => toOpenaiTools(...args),
 }));
 
-async function build(options: ApcoreMcpOptions = {}): Promise<{
+async function build(
+  options: ApcoreMcpOptions = {},
+  governed = false,
+): Promise<{
   service: ApcoreMcpService;
   registry: ApcoreRegistry;
 }> {
@@ -30,7 +37,17 @@ async function build(options: ApcoreMcpOptions = {}): Promise<{
     tags: ['demo'],
     handler: () => ({ pong: true }),
   });
-  const executor = new ApcoreExecutor(new Executor({ registry: raw }));
+  const executor = new ApcoreExecutor(governed
+    ? new Executor({
+        registry: raw,
+        authorizer: new ACLAuthorizer(new ACL([
+          { callers: ['*'], targets: ['demo.ping'], effect: 'allow', description: 'Allow ping' },
+        ], 'deny')),
+        auditSink: new InMemoryAuditSink(),
+        localZeroConfig: false,
+        auditDisabled: false,
+      })
+    : new Executor({ registry: raw, localZeroConfig: true, auditDisabled: true }));
   return { service: new ApcoreMcpService(registry, executor, options), registry };
 }
 
@@ -49,13 +66,12 @@ describe('ApcoreMcpService', () => {
     });
   });
 
-  it('renames per-start ACL and middleware overrides consistently', async () => {
-    const acl = { rules: [] };
-    const middleware = [{ priority: 2 }];
+  it('rejects retired ACL/middleware/strategy options', async () => {
     const { service } = await build({});
-    await service.start({ mcpAcl: acl, mcpMiddleware: middleware });
-    expect(serve.mock.calls[0][1]).toMatchObject({ acl, middleware });
-    expect(serve.mock.calls[0][1]).not.toHaveProperty('mcpAcl');
+    await expect(service.start({ mcpAcl: { rules: [] } } as never)).rejects.toThrow(/retired/i);
+    await expect(service.asyncServe()).resolves.toBeDefined();
+    const { service: retired } = await build({ mcpMiddleware: [] } as never);
+    await expect(retired.asyncServe()).rejects.toThrow(/retired/i);
   });
   it('starts out stopped with no embedded app', async () => {
     const { service } = await build();
@@ -93,15 +109,6 @@ describe('ApcoreMcpService', () => {
     });
   });
 
-  it('renames mcpMiddleware and mcpAcl on the way out', async () => {
-    const middleware = [{ priority: 1 }];
-    const acl = { rules: [] };
-    const { service } = await build({ transport: 'stdio', mcpMiddleware: middleware, mcpAcl: acl });
-
-    await service.start();
-
-    expect(serve.mock.calls[0][1]).toMatchObject({ middleware, acl });
-  });
 
   it('applies per-call start() overrides', async () => {
     const { service } = await build({ transport: 'stdio', port: 1 });
@@ -157,5 +164,23 @@ describe('ApcoreMcpService', () => {
 
     await service.toOpenaiTools({ strict: true });
     expect(toOpenaiTools.mock.calls[1][1]).toEqual({ strict: true });
+  });
+
+  it('compiles a BoundEntry for network transports with an authenticator', async () => {
+    const authenticator = { authenticate: async () => null };
+    const { service } = await build({ transport: 'streamable-http', authenticator }, true);
+    await service.start();
+    expect(serve.mock.calls[0][0]).toBeInstanceOf(BoundEntry);
+
+    const { service: embedded } = await build({ authenticator }, true);
+    await embedded.asyncServe();
+    expect(asyncServe.mock.calls[0][0]).toBeInstanceOf(BoundEntry);
+  });
+
+  it('keeps stdio on the local governed executor', async () => {
+    const authenticator = { authenticate: async () => null };
+    const { service } = await build({ transport: 'stdio', authenticator }, true);
+    await service.start();
+    expect(serve.mock.calls[0][0]).toBeInstanceOf(Executor);
   });
 });

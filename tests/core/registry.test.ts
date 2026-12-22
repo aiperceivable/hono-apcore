@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Registry } from 'apcore-js';
+import { Registry } from 'apcore-kit/core';
 import { ApcoreRegistry } from '../../src/core/registry.js';
 
 class TodoService {
@@ -60,7 +60,7 @@ describe('ApcoreRegistry delegation', () => {
   });
 
   it('delegates discover(), surfacing the upstream error for a missing directory', async () => {
-    await expect(registry.discover()).rejects.toThrow(/Configuration file not found/);
+    await expect(registry.discover()).rejects.toThrow(/Extensions root does not exist/);
   });
 });
 

@@ -6,7 +6,6 @@
     "lib": ["ES2022", "DOM"],
     "outDir": "./dist",
     "rootDir": ".",
-    "baseUrl": ".",
     "paths": {
       "hono-apcore": ["./src/index.ts"]
     },

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import type { Context as HonoContext } from 'hono';
-import { ACL, ACLDeniedError } from 'apcore-js';
+import { ACL } from 'apcore-kit/config';
+import { ACLDeniedError, InMemoryApprovalHandler } from 'apcore-kit/core';
 import { apcore, createApcore, defineToolset, getApcore, getApcoreContext } from '../../src/index.js';
 
 /**
@@ -31,6 +32,7 @@ function buildApp(): Hono {
 
   const ap = createApcore({
     acl,
+    approvalHandler: new InMemoryApprovalHandler('approved'),
     tools: defineToolset({
       namespace: 'orders',
       tags: ['orders'],
