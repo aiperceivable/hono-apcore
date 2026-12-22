@@ -58,27 +58,31 @@ async function bundle(label, options) {
   const problems = [];
   const entryFile = entry?.[0];
 
+  // Metafile paths are relative to esbuild's absWorkingDir, not process.cwd().
+  const fromWorkdir = (file) => resolve(absWorkingDir, file);
+  const displayPath = (file) => relative(root, fromWorkdir(file));
+
   for (const [file, meta] of outputs) {
     for (const imported of meta.imports ?? []) {
       if (nodeHttp.test(imported.path)) {
-        problems.push(`${relative(root, file)} imports ${imported.path} (${imported.kind})`);
+        problems.push(`${displayPath(file)} imports ${imported.path} (${imported.kind})`);
       } else if (nodeBuiltin.test(imported.path) &&
         (file !== entryFile || !allowNodeBuiltinsInEntry)) {
-        problems.push(`${relative(root, file)} imports ${imported.path} (${imported.kind})`);
+        problems.push(`${displayPath(file)} imports ${imported.path} (${imported.kind})`);
       }
     }
   }
 
   const inputs = Object.keys(result.metafile.inputs);
   const peerInput = inputs.find((file) => optionalPeer.test(file));
-  if (peerInput) problems.push(`optional peer is bundled: ${relative(root, peerInput)}`);
+  if (peerInput) problems.push(`optional peer is bundled: ${displayPath(peerInput)}`);
 
   const edgeEntry = resolve(root, 'dist/edge.js');
-  if (!inputs.some((file) => resolve(file) === edgeEntry)) {
+  if (!inputs.some((file) => fromWorkdir(file) === edgeEntry)) {
     problems.push('package root did not resolve to dist/edge.js');
   }
-  const nodeEntry = inputs.find((file) => resolve(file) === resolve(root, 'dist/index.js'));
-  if (nodeEntry) problems.push(`Node entry is bundled: ${relative(root, nodeEntry)}`);
+  const nodeEntry = inputs.find((file) => fromWorkdir(file) === resolve(root, 'dist/index.js'));
+  if (nodeEntry) problems.push(`Node entry is bundled: ${displayPath(nodeEntry)}`);
 
   if (!entry) {
     problems.push('could not identify the entry chunk');
